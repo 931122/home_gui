@@ -53,6 +53,7 @@ void VideoWorker::initialize(const VideoConfig &config)
         emit onvifProfileSwitchSupportedChanged(false);
         emit onvifCurrentProfileChanged(QString());
         emit ptzAvailabilityChanged(false);
+        emit ptzZoomAvailabilityChanged(false);
         emit ptzStatusChanged(tr("PTZ unavailable"));
         return;
     }
@@ -74,14 +75,17 @@ void VideoWorker::initialize(const VideoConfig &config)
     m_profileToken = streamInfo.profileToken;
     m_ptzServiceUrl = streamInfo.ptzServiceUrl;
     const bool ptzAvailable = !m_ptzServiceUrl.isEmpty();
+    const bool ptzZoomAvailable = ptzAvailable && streamInfo.ptzZoomAvailable;
 
     qInfo() << "[VideoWorker::initialize] ONVIF stream resolved successfully:" << streamInfo.streamUri
-            << "profileToken:" << m_profileToken << "ptzAvailable:" << ptzAvailable;
+            << "profileToken:" << m_profileToken << "ptzAvailable:" << ptzAvailable
+            << "ptzZoomAvailable:" << ptzZoomAvailable;
     emit streamUriChanged(streamInfo.streamUri);
     emit onvifAvailabilityChanged(true);
     emit onvifProfileSwitchSupportedChanged(streamInfo.profileSwitchSupported);
     emit onvifCurrentProfileChanged(streamInfo.currentProfile);
     emit ptzAvailabilityChanged(ptzAvailable);
+    emit ptzZoomAvailabilityChanged(ptzZoomAvailable);
     emit ptzStatusChanged(ptzAvailable ? tr("PTZ idle") : tr("PTZ unavailable"));
 }
 
@@ -102,6 +106,7 @@ void VideoWorker::shutdown()
     emit onvifProfileSwitchSupportedChanged(false);
     emit onvifCurrentProfileChanged(QString());
     emit ptzAvailabilityChanged(false);
+    emit ptzZoomAvailabilityChanged(false);
     emit ptzStatusChanged(tr("PTZ stopped"));
 }
 
@@ -140,6 +145,10 @@ void VideoWorker::movePtz(const QString &direction)
         emit ptzStatusChanged(tr("PTZ stopped"));
     } else if (command == QStringLiteral("home")) {
         emit ptzStatusChanged(tr("PTZ moving home"));
+    } else if (command == QStringLiteral("zoom_in")) {
+        emit ptzStatusChanged(tr("PTZ zooming in"));
+    } else if (command == QStringLiteral("zoom_out")) {
+        emit ptzStatusChanged(tr("PTZ zooming out"));
     } else {
         emit ptzStatusChanged(tr("PTZ moving %1").arg(command));
     }
@@ -153,6 +162,7 @@ void VideoWorker::resetUnavailable(const QString &ptzStatus)
     emit onvifProfileSwitchSupportedChanged(false);
     emit onvifCurrentProfileChanged(QString());
     emit ptzAvailabilityChanged(false);
+    emit ptzZoomAvailabilityChanged(false);
     emit ptzStatusChanged(ptzStatus);
 }
 
@@ -168,6 +178,7 @@ VideoModule::VideoModule(GlobalState *globalState, QObject *parent)
     connect(m_worker, &VideoWorker::onvifCurrentProfileChanged, globalState, &GlobalState::setOnvifCurrentProfile);
     connect(m_worker, &VideoWorker::ptzStatusChanged, globalState, &GlobalState::setPtzStatus);
     connect(m_worker, &VideoWorker::ptzAvailabilityChanged, globalState, &GlobalState::setPtzAvailable);
+    connect(m_worker, &VideoWorker::ptzZoomAvailabilityChanged, globalState, &GlobalState::setPtzZoomAvailable);
     m_workerThread.start();
 }
 

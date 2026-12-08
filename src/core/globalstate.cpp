@@ -100,6 +100,11 @@ bool GlobalState::ptzAvailable() const
     return m_ptzAvailable;
 }
 
+bool GlobalState::ptzZoomAvailable() const
+{
+    return m_ptzZoomAvailable;
+}
+
 bool GlobalState::reducedEffects() const
 {
     return m_reducedEffects;
@@ -281,6 +286,15 @@ void GlobalState::setPtzAvailable(bool ptzAvailable)
     }
     m_ptzAvailable = ptzAvailable;
     emit ptzAvailableChanged();
+}
+
+void GlobalState::setPtzZoomAvailable(bool ptzZoomAvailable)
+{
+    if (m_ptzZoomAvailable == ptzZoomAvailable) {
+        return;
+    }
+    m_ptzZoomAvailable = ptzZoomAvailable;
+    emit ptzZoomAvailableChanged();
 }
 
 void GlobalState::setReducedEffects(bool reducedEffects)

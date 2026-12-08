@@ -114,6 +114,7 @@ struct OnvifProfileInfo
     QString name;
     int width = 0;
     int height = 0;
+    bool zoomSupported = false;
 };
 
 struct SelectedOnvifProfile
@@ -121,6 +122,73 @@ struct SelectedOnvifProfile
     QString token;
     QString uiProfile;
 };
+
+bool hasValidZoomRange(QXmlStreamReader &reader, const QString &containerName)
+{
+    bool hasMin = false;
+    bool hasMax = false;
+    double minValue = 0.0;
+    double maxValue = 0.0;
+    int depth = 0;
+
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (reader.isEndElement()) {
+            if (reader.name().toString() == containerName && depth == 0) {
+                break;
+            }
+            if (depth > 0) {
+                --depth;
+            }
+            continue;
+        }
+        if (!reader.isStartElement()) {
+            continue;
+        }
+
+        ++depth;
+        const QString elementName = reader.name().toString();
+        if (elementName == QStringLiteral("Min")) {
+            bool ok = false;
+            const double parsed = reader.readElementText().trimmed().toDouble(&ok);
+            --depth;
+            if (ok) {
+                minValue = parsed;
+                hasMin = true;
+            }
+        } else if (elementName == QStringLiteral("Max")) {
+            bool ok = false;
+            const double parsed = reader.readElementText().trimmed().toDouble(&ok);
+            --depth;
+            if (ok) {
+                maxValue = parsed;
+                hasMax = true;
+            }
+        }
+    }
+
+    return hasMin && hasMax && (maxValue > minValue);
+}
+
+bool parseNodesZoomSupport(const QByteArray &xml)
+{
+    QXmlStreamReader reader(xml);
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (!reader.isStartElement()) {
+            continue;
+        }
+        const QString name = reader.name().toString();
+        if (name == QStringLiteral("ContinuousZoomVelocitySpace")
+            || name == QStringLiteral("RelativeZoomTranslationSpace")
+            || name == QStringLiteral("AbsoluteZoomPositionSpace")) {
+            if (hasValidZoomRange(reader, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
 {
@@ -135,11 +203,15 @@ QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
         OnvifProfileInfo profile;
         profile.token = reader.attributes().value(QStringLiteral("token")).toString().trimmed();
         int depth = 0;
+        int ptzConfigDepth = -1;
         while (!reader.atEnd()) {
             reader.readNext();
             if (reader.isEndElement()) {
                 if (reader.name().toString() == QStringLiteral("Profiles") && depth == 0) {
                     break;
+                }
+                if (ptzConfigDepth == depth) {
+                    ptzConfigDepth = -1;
                 }
                 if (depth > 0) {
                     --depth;
@@ -160,6 +232,18 @@ QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
                 --depth;
             } else if (elementName == QStringLiteral("Height")) {
                 profile.height = reader.readElementText().trimmed().toInt();
+                --depth;
+            } else if (elementName == QStringLiteral("PTZConfiguration")) {
+                ptzConfigDepth = depth;
+            } else if (ptzConfigDepth > 0 && elementName == QStringLiteral("DefaultContinuousZoomVelocitySpace")) {
+                if (!reader.readElementText().trimmed().isEmpty()) {
+                    profile.zoomSupported = true;
+                }
+                --depth;
+            } else if (ptzConfigDepth > 0 && elementName == QStringLiteral("ZoomLimits")) {
+                if (hasValidZoomRange(reader, elementName)) {
+                    profile.zoomSupported = true;
+                }
                 --depth;
             }
         }
@@ -390,6 +474,27 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
     streamInfo.profileSwitchSupported = supportsProfileSwitch(profiles);
     streamInfo.currentProfile = selectedProfile.uiProfile;
     streamInfo.profileToken = selectedProfile.token;
+    streamInfo.ptzZoomAvailable = false;
+    for (const OnvifProfileInfo &profile : profiles) {
+        if (profile.token == selectedProfile.token) {
+            streamInfo.ptzZoomAvailable = profile.zoomSupported;
+            break;
+        }
+    }
+
+    if (!streamInfo.ptzZoomAvailable && !streamInfo.ptzServiceUrl.isEmpty()) {
+        QByteArray nodesResponse;
+        QString nodesError;
+        if (sendSoapRequest(QUrl::fromUserInput(streamInfo.ptzServiceUrl),
+                            QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/GetNodes"),
+                            buildSecurityHeader(config.username, config.password),
+                            QStringLiteral("<tptz:GetNodes/>"),
+                            nodesResponse,
+                            nodesError)) {
+            streamInfo.ptzZoomAvailable = parseNodesZoomSupport(nodesResponse);
+        }
+    }
+    qInfo() << "[OnvifClient::resolveStream] ptzZoomAvailable:" << streamInfo.ptzZoomAvailable;
 
     const QString body = QStringLiteral(
                 "<trt:GetStreamUri>"
@@ -450,6 +555,19 @@ bool OnvifClient::sendPtzCommand(const VideoConfig &config,
                     "<tptz:ProfileToken>%1</tptz:ProfileToken>"
                     "</tptz:GotoHomePosition>")
                 .arg(escapeXml(profileToken));
+    } else if (command == QStringLiteral("zoom_in") || command == QStringLiteral("zoom_out")) {
+        const double zoom = (command == QStringLiteral("zoom_in")) ? 0.5 : -0.5;
+        action = QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove");
+        body = QStringLiteral(
+                    "<tptz:ContinuousMove>"
+                    "<tptz:ProfileToken>%1</tptz:ProfileToken>"
+                    "<tptz:Velocity>"
+                    "<tt:Zoom x=\"%2\"/>"
+                    "</tptz:Velocity>"
+                    "<tptz:Timeout>PT5S</tptz:Timeout>"
+                    "</tptz:ContinuousMove>")
+                .arg(escapeXml(profileToken),
+                     QString::number(zoom, 'f', 2));
     } else {
         double x = 0.0;
         double y = 0.0;

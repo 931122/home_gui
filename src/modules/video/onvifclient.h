@@ -15,6 +15,7 @@ struct OnvifStreamInfo
     QString ptzServiceUrl;
     QString currentProfile;
     bool profileSwitchSupported = false;
+    bool ptzZoomAvailable = false;
 };
 
 class OnvifClient : public QObject

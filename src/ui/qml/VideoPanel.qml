@@ -135,7 +135,7 @@ Rectangle {
         x: panelMargin
         y: panelMargin
         width: panel.dp(136)
-        height: panel.dp(136)
+        height: panel.dp(96)
         property real panelMargin: panel.dp(16)
         property bool userMoved: false
         radius: panel.cardRadius
@@ -154,6 +154,12 @@ Rectangle {
         }
 
         Component.onCompleted: snapToBottomRight()
+
+        onVisibleChanged: {
+            if (!visible && activePtzDirection.length > 0) {
+                stopPtz()
+            }
+        }
 
         Connections {
             target: ptzPanel.parent
@@ -232,7 +238,53 @@ Rectangle {
             columnSpacing: panel.dp(6)
             z: 1
 
-            Item { width: panel.dp(34); height: panel.dp(34) }
+            // 缩小（上箭头左侧）
+            Item {
+                implicitWidth: panel.dp(34)
+                implicitHeight: panel.dp(34)
+
+                Rectangle {
+                    anchors.fill: parent
+                    visible: globalState.ptzZoomAvailable
+                    radius: panel.dp(8)
+                    gradient: Gradient {
+                        GradientStop {
+                            position: 0.0
+                            color: zoomOutKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.28) : (zoomOutKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.09))
+                        }
+                        GradientStop {
+                            position: 1.0
+                            color: zoomOutKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.12) : (zoomOutKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.06) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
+                        }
+                    }
+                    border.color: zoomOutKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.45) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
+                    border.width: 1
+                    scale: zoomOutKeyArea.pressed ? 0.90 : 1.0
+                    clip: true
+
+                    Behavior on scale { NumberAnimation { duration: 80 } }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: panel.dp(12)
+                        height: panel.dp(2)
+                        radius: panel.dp(1)
+                        color: (globalState.ptzAvailable && globalState.ptzZoomAvailable)
+                               ? (zoomOutKeyArea.pressed ? "#ffffff" : "#e0effa")
+                               : "#526573"
+                    }
+
+                    MouseArea {
+                        id: zoomOutKeyArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: globalState.ptzAvailable && globalState.ptzZoomAvailable
+                        onPressed: ptzPanel.startPtz("zoom_out")
+                        onReleased: ptzPanel.stopPtz()
+                        onCanceled: ptzPanel.stopPtz()
+                    }
+                }
+            }
 
             // 上（苹果微光玻璃纽扣）
             Rectangle {
@@ -286,7 +338,69 @@ Rectangle {
                 }
             }
 
-            Item { width: panel.dp(34); height: panel.dp(34) }
+            // 放大（上箭头右侧）
+            Item {
+                implicitWidth: panel.dp(34)
+                implicitHeight: panel.dp(34)
+
+                Rectangle {
+                    anchors.fill: parent
+                    visible: globalState.ptzZoomAvailable
+                    radius: panel.dp(8)
+                    gradient: Gradient {
+                        GradientStop {
+                            position: 0.0
+                            color: zoomInKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.28) : (zoomInKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.09))
+                        }
+                        GradientStop {
+                            position: 1.0
+                            color: zoomInKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.12) : (zoomInKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.06) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
+                        }
+                    }
+                    border.color: zoomInKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.45) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
+                    border.width: 1
+                    scale: zoomInKeyArea.pressed ? 0.90 : 1.0
+                    clip: true
+
+                    Behavior on scale { NumberAnimation { duration: 80 } }
+
+                    Item {
+                        anchors.centerIn: parent
+                        width: panel.dp(12)
+                        height: panel.dp(12)
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            height: panel.dp(2)
+                            radius: panel.dp(1)
+                            color: (globalState.ptzAvailable && globalState.ptzZoomAvailable)
+                                   ? (zoomInKeyArea.pressed ? "#ffffff" : "#e0effa")
+                                   : "#526573"
+                        }
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: panel.dp(2)
+                            height: parent.height
+                            radius: panel.dp(1)
+                            color: (globalState.ptzAvailable && globalState.ptzZoomAvailable)
+                                   ? (zoomInKeyArea.pressed ? "#ffffff" : "#e0effa")
+                                   : "#526573"
+                        }
+                    }
+
+                    MouseArea {
+                        id: zoomInKeyArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: globalState.ptzAvailable && globalState.ptzZoomAvailable
+                        onPressed: ptzPanel.startPtz("zoom_in")
+                        onReleased: ptzPanel.stopPtz()
+                        onCanceled: ptzPanel.stopPtz()
+                    }
+                }
+            }
 
             // 左（苹果微光玻璃纽扣）
             Rectangle {
@@ -340,7 +454,7 @@ Rectangle {
                 }
             }
 
-            // 停（苹果微光玻璃纽扣）
+            // 下（苹果微光玻璃纽扣）
             Rectangle {
                 implicitWidth: panel.dp(34)
                 implicitHeight: panel.dp(34)
@@ -348,34 +462,47 @@ Rectangle {
                 gradient: Gradient {
                     GradientStop {
                         position: 0.0
-                        color: stopKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.28) : (stopKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.09))
+                        color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.28) : (downKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.09))
                     }
                     GradientStop {
                         position: 1.0
-                        color: stopKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.12) : (stopKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.06) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
+                        color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.12) : (downKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.06) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
                     }
                 }
-                border.color: stopKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.45) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
+                border.color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.45) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
                 border.width: 1
-                scale: stopKeyArea.pressed ? 0.90 : 1.0
+                scale: downKeyArea.pressed ? 0.90 : 1.0
                 clip: true
 
                 Behavior on scale { NumberAnimation { duration: 80 } }
 
-                Rectangle {
+                Canvas {
                     anchors.centerIn: parent
-                    width: panel.dp(9)
-                    height: panel.dp(9)
-                    radius: panel.dp(2)
-                    color: globalState.ptzAvailable ? (stopKeyArea.pressed ? "#ffffff" : "#e0effa") : "#526573"
+                    width: panel.dp(12)
+                    height: panel.dp(10)
+                    readonly property color arrowColor: globalState.ptzAvailable ? (downKeyArea.pressed ? "#ffffff" : "#e0effa") : "#526573"
+                    onArrowColorChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.fillStyle = arrowColor
+                        ctx.beginPath()
+                        ctx.moveTo(width / 2, height)
+                        ctx.lineTo(width, 0)
+                        ctx.lineTo(0, 0)
+                        ctx.closePath()
+                        ctx.fill()
+                    }
                 }
 
                 MouseArea {
-                    id: stopKeyArea
+                    id: downKeyArea
                     anchors.fill: parent
                     hoverEnabled: true
                     enabled: globalState.ptzAvailable
-                    onClicked: ptzPanel.stopPtz()
+                    onPressed: ptzPanel.startPtz("down")
+                    onReleased: ptzPanel.stopPtz()
+                    onCanceled: ptzPanel.stopPtz()
                 }
             }
 
@@ -430,62 +557,6 @@ Rectangle {
                     onCanceled: ptzPanel.stopPtz()
                 }
             }
-
-            Item { width: panel.dp(34); height: panel.dp(34) }
-
-            // 下（苹果微光玻璃纽扣）
-            Rectangle {
-                implicitWidth: panel.dp(34)
-                implicitHeight: panel.dp(34)
-                radius: panel.dp(8)
-                gradient: Gradient {
-                    GradientStop {
-                        position: 0.0
-                        color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.28) : (downKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.09))
-                    }
-                    GradientStop {
-                        position: 1.0
-                        color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.12) : (downKeyArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.06) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
-                    }
-                }
-                border.color: downKeyArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.45) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
-                border.width: 1
-                scale: downKeyArea.pressed ? 0.90 : 1.0
-                clip: true
-
-                Behavior on scale { NumberAnimation { duration: 80 } }
-
-                Canvas {
-                    anchors.centerIn: parent
-                    width: panel.dp(12)
-                    height: panel.dp(10)
-                    readonly property color arrowColor: globalState.ptzAvailable ? (downKeyArea.pressed ? "#ffffff" : "#e0effa") : "#526573"
-                    onArrowColorChanged: requestPaint()
-                    onPaint: {
-                        var ctx = getContext("2d")
-                        ctx.reset()
-                        ctx.fillStyle = arrowColor
-                        ctx.beginPath()
-                        ctx.moveTo(width / 2, height)
-                        ctx.lineTo(width, 0)
-                        ctx.lineTo(0, 0)
-                        ctx.closePath()
-                        ctx.fill()
-                    }
-                }
-
-                MouseArea {
-                    id: downKeyArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: globalState.ptzAvailable
-                    onPressed: ptzPanel.startPtz("down")
-                    onReleased: ptzPanel.stopPtz()
-                    onCanceled: ptzPanel.stopPtz()
-                }
-            }
-
-            Item { width: panel.dp(34); height: panel.dp(34) }
         }
     }
 }

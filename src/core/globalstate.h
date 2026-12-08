@@ -29,6 +29,7 @@ class GlobalState : public QObject
     Q_PROPERTY(QString xiaozhiStatus READ xiaozhiStatus NOTIFY xiaozhiStateChanged)
     Q_PROPERTY(QString xiaozhiText READ xiaozhiText NOTIFY xiaozhiTextChanged)
     Q_PROPERTY(bool ptzAvailable READ ptzAvailable NOTIFY ptzAvailableChanged)
+    Q_PROPERTY(bool ptzZoomAvailable READ ptzZoomAvailable NOTIFY ptzZoomAvailableChanged)
     Q_PROPERTY(bool reducedEffects READ reducedEffects NOTIFY reducedEffectsChanged)
     Q_PROPERTY(QString activeVideoDecoder READ activeVideoDecoder WRITE setActiveVideoDecoder NOTIFY activeVideoDecoderChanged)
     Q_PROPERTY(bool intercomAvailable READ intercomAvailable NOTIFY intercomStateChanged)
@@ -72,6 +73,7 @@ public:
     QString xiaozhiStatus() const;
     QString xiaozhiText() const;
     bool ptzAvailable() const;
+    bool ptzZoomAvailable() const;
     bool reducedEffects() const;
     QString activeVideoDecoder() const;
     bool intercomAvailable() const;
@@ -127,6 +129,7 @@ public slots:
     void setXiaozhiStatus(const QString &status);
     void setXiaozhiText(const QString &text);
     void setPtzAvailable(bool ptzAvailable);
+    void setPtzZoomAvailable(bool ptzZoomAvailable);
     void setReducedEffects(bool reducedEffects);
     void setActiveVideoDecoder(const QString &decoder);
     void setIntercomAvailable(bool available);
@@ -177,6 +180,7 @@ signals:
     void xiaozhiStateChanged();
     void xiaozhiTextChanged();
     void ptzAvailableChanged();
+    void ptzZoomAvailableChanged();
     void reducedEffectsChanged();
     void activeVideoDecoderChanged();
     void intercomStateChanged();
@@ -217,6 +221,7 @@ private:
     QString m_xiaozhiStatus;
     QString m_xiaozhiText;
     bool m_ptzAvailable = false;
+    bool m_ptzZoomAvailable = false;
     bool m_reducedEffects = false;
     QString m_activeVideoDecoder;
     bool m_intercomAvailable = false;

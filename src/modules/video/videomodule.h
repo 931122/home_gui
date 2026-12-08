@@ -40,6 +40,7 @@ signals:
     void onvifCurrentProfileChanged(const QString &profile);
     void ptzStatusChanged(const QString &status);
     void ptzAvailabilityChanged(bool available);
+    void ptzZoomAvailabilityChanged(bool available);
 
 private:
     void resetUnavailable(const QString &ptzStatus);
