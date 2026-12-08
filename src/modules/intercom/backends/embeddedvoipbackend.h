@@ -59,7 +59,6 @@ public:
     void notifyAgoraAudioRoute(bool isSpeaker);
 
 signals:
-    void errorOccurred(const QString &errorMsg);
     void micoapiAuthInvalid();
 
 private slots:

@@ -39,6 +39,7 @@ public:
 public slots:
     void play(const QSize &targetSize);
     void stop();
+    void setTargetSize(const QSize &targetSize);
 
 signals:
     void sourceChanged();

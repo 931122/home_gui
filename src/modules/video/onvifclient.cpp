@@ -347,12 +347,11 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
     }
     qInfo() << "[OnvifClient::resolveStream] Querying device service at:" << deviceUrl;
 
-    const QString securityHeader = buildSecurityHeader(config.username, config.password);
     QByteArray response;
     QString errorMessage;
     if (!sendSoapRequest(QUrl(deviceUrl),
                          QStringLiteral("http://www.onvif.org/ver10/device/wsdl/GetCapabilities"),
-                         securityHeader,
+                         buildSecurityHeader(config.username, config.password),
                          QStringLiteral("<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"),
                          response,
                          errorMessage)) {
@@ -371,7 +370,7 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
 
     if (!sendSoapRequest(QUrl(mediaServiceUrl),
                          QStringLiteral("http://www.onvif.org/ver10/media/wsdl/GetProfiles"),
-                         securityHeader,
+                         buildSecurityHeader(config.username, config.password),
                          QStringLiteral("<trt:GetProfiles/>"),
                          response,
                          errorMessage)) {
@@ -404,7 +403,7 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
 
     if (!sendSoapRequest(QUrl(mediaServiceUrl),
                          QStringLiteral("http://www.onvif.org/ver10/media/wsdl/GetStreamUri"),
-                         securityHeader,
+                         buildSecurityHeader(config.username, config.password),
                          body,
                          response,
                          errorMessage)) {
@@ -413,7 +412,8 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
     }
 
     streamInfo.streamUri = findElementText(response, QStringLiteral("Uri"));
-    qInfo() << "[OnvifClient::resolveStream] Resolved streamUri:" << streamInfo.streamUri;
+    qInfo() << "[OnvifClient::resolveStream] Resolved streamUri:"
+            << QUrl(streamInfo.streamUri).toDisplayString(QUrl::RemovePassword);
     return !streamInfo.streamUri.isEmpty();
 }
 

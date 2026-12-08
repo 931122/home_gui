@@ -10,7 +10,7 @@ void init();
 int joinChannel(const QString &appId,
                 const QString &token,
                 const QString &channelId,
-                quint32 uid,
+                quint64 uid,
                 bool speakerphone,
                 bool muted);
 void leaveChannel();

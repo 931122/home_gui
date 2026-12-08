@@ -267,11 +267,20 @@ Item {
         id: tabBarCapture
         sourceItem: tabBarContent
         anchors.fill: parent
-        live: true
+        live: root.visible && (root.isAnimating || root.dragging)
         smooth: true
         hideSource: false
         visible: false
         z: 2
+    }
+
+    Connections {
+        target: root
+        function onVisibleChanged() { if (root.visible) tabBarCapture.scheduleUpdate() }
+        function onWidthChanged() { if (root.visible) tabBarCapture.scheduleUpdate() }
+        function onHeightChanged() { if (root.visible) tabBarCapture.scheduleUpdate() }
+        function onCurrentIndexChanged() { if (root.visible) tabBarCapture.scheduleUpdate() }
+        function onModelChanged() { if (root.visible) tabBarCapture.scheduleUpdate() }
     }
 
     // ============================================================

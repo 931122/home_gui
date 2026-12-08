@@ -139,8 +139,8 @@ GlassPopup {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: (typeof appController !== "undefined" && appController.voipTargetName && appController.voipTargetName.length > 0)
-                      ? appController.voipTargetName
+                text: (typeof appController !== "undefined" && appController.voipTargetDeviceName && appController.voipTargetDeviceName.length > 0)
+                      ? appController.voipTargetDeviceName
                       : qsTr("小爱音箱")
                 color: "#ffffff"
                 font.pixelSize: root.fs(18)

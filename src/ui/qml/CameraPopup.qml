@@ -21,7 +21,8 @@ Popup {
     focus: true
     width: Math.min((Overlay.overlay ? Overlay.overlay.width : 800) * 0.96, dp(isPortrait ? 460 : 640))
     height: Math.min((Overlay.overlay ? Overlay.overlay.height : 480) * 0.94, dp(isPortrait ? 680 : 380))
-    anchors.centerIn: Overlay.overlay
+    x: Math.round(((Overlay.overlay ? Overlay.overlay.width : 800) - width) / 2)
+    y: Math.round(((Overlay.overlay ? Overlay.overlay.height : 480) - height) / 2) + Math.round(cameraPopupRoot.dragOffsetY)
     padding: 0
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 

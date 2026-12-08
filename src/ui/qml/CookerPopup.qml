@@ -416,9 +416,10 @@ Popup {
     property bool isPortrait: Overlay.overlay ? (Overlay.overlay.width < Overlay.overlay.height) : (parent ? (parent.width < parent.height) : (width < height))
 
     parent: Overlay.overlay
-    anchors.centerIn: Overlay.overlay
     width: Math.min((parent ? parent.width : 800) * 0.96, root.dp(root.isPortrait ? 470 : 780))
     height: Math.min((parent ? parent.height : 480) * 0.95, root.dp(root.isPortrait ? 760 : 460))
+    x: Math.round(((parent ? parent.width : 800) - width) / 2)
+    y: Math.round(((parent ? parent.height : 480) - height) / 2) + Math.round(root.dragOffsetY)
     modal: true
     focus: true
     clip: true
@@ -916,113 +917,6 @@ Popup {
                     border.color: Qt.rgba(1.0, 1.0, 1.0, 0.15)
                     border.width: 1
                     clip: true
-
-                    // 竖屏纵向布局
-                    ColumnLayout {
-                        visible: root.isPortrait
-                        anchors.fill: parent
-                        anchors.margins: root.dp(8)
-                        spacing: root.dp(6)
-
-                        // 口感偏好行
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: root.dp(6)
-                            Text {
-                                text: qsTr("口感:")
-                                color: "#b0c7d8"
-                                font.pixelSize: root.fs(11)
-                                font.bold: true
-                            }
-                            LiquidGlassTabBar {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: root.dp(26)
-                                tabMode: LiquidGlassTabBar.TabMode.ModeFixed
-                                model: root.tasteOptions
-                                currentValue: root.currentTaste
-                                accentColor: "#52e379"
-                                selectedTintColor: "#52e379"
-                                onTabSelected: function(index, value) {
-                                    appController.setCookerTaste(value)
-                                }
-                            }
-                            Text {
-                                text: root.currentTaste
-                                color: "#52e379"
-                                font.pixelSize: root.fs(11)
-                                font.bold: true
-                            }
-                        }
-
-                        // 保压时间行
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: root.dp(6)
-                            Text {
-                                text: qsTr("保压:")
-                                color: "#b0c7d8"
-                                font.pixelSize: root.fs(11)
-                                font.bold: true
-                            }
-                            Rectangle {
-                                Layout.preferredWidth: root.dp(24)
-                                Layout.preferredHeight: root.dp(24)
-                                radius: root.dp(12)
-                                color: Qt.rgba(0.20, 0.28, 0.38, 0.90)
-                                border.color: Qt.rgba(1.0, 1.0, 1.0, 0.18)
-                                border.width: 1
-                                Text { anchors.centerIn: parent; text: "-"; color: "#ffffff"; font.pixelSize: root.fs(14); font.bold: true }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: {
-                                        var val = Math.max(root.pressureMin, Math.round(root.effectivePressureTime - 1))
-                                        root.customPressureTime = val
-                                        if (!root.isStrictCooking) appController.setCookerPressureTime(val)
-                                    }
-                                }
-                            }
-                            Slider {
-                                id: pPortSlider
-                                Layout.fillWidth: true
-                                from: root.pressureMin
-                                to: root.pressureMax
-                                stepSize: 1.0
-                                value: root.effectivePressureTime
-                                Binding on value {
-                                    when: !pPortSlider.pressed
-                                    value: root.effectivePressureTime
-                                }
-                                onMoved: {
-                                    var val = Math.round(value)
-                                    root.customPressureTime = val
-                                    if (!root.isStrictCooking) appController.setCookerPressureTime(val)
-                                }
-                            }
-                            Rectangle {
-                                Layout.preferredWidth: root.dp(24)
-                                Layout.preferredHeight: root.dp(24)
-                                radius: root.dp(12)
-                                color: Qt.rgba(0.20, 0.28, 0.38, 0.90)
-                                border.color: Qt.rgba(1.0, 1.0, 1.0, 0.18)
-                                border.width: 1
-                                Text { anchors.centerIn: parent; text: "+"; color: "#ffffff"; font.pixelSize: root.fs(14); font.bold: true }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: {
-                                        var val = Math.min(root.pressureMax, Math.round(root.effectivePressureTime + 1))
-                                        root.customPressureTime = val
-                                        if (!root.isStrictCooking) appController.setCookerPressureTime(val)
-                                    }
-                                }
-                            }
-                            Text {
-                                text: Math.round(root.effectivePressureTime) + qsTr("分")
-                                color: "#ffd666"
-                                font.pixelSize: root.fs(11)
-                                font.bold: true
-                            }
-                        }
-                    }
 
                     // 横屏双列布局
                     RowLayout {
@@ -2318,14 +2212,16 @@ Popup {
                         border.width: 1
                         clip: true
 
-                        Flickable {
-                            id: allRecipesFlickable
+                        ListView {
+                            id: allRecipesListView
                             anchors.fill: parent
                             anchors.margins: root.dp(4)
-                            contentWidth: width
-                            contentHeight: allListCol.implicitHeight + root.dp(8)
+                            spacing: root.dp(4)
+                            clip: true
                             boundsBehavior: Flickable.StopAtBounds
-                            flickableDirection: Flickable.VerticalFlick
+                            model: (root.currentView === "more" && !root.isPortrait)
+                                   ? RecipesData.getRecipesByCategory(root.selectedCategory, "")
+                                   : []
 
                             ScrollBar.vertical: ScrollBar {
                                 anchors.right: parent.right
@@ -2334,111 +2230,101 @@ Popup {
                                 width: root.dp(4)
                             }
 
-                            ColumnLayout {
-                                id: allListCol
-                                width: parent.width - root.dp(6)
-                                spacing: root.dp(4)
+                            delegate: Rectangle {
+                                width: Math.max(0, allRecipesListView.width - root.dp(6))
+                                height: root.dp(46)
+                                radius: root.dp(6)
+                                readonly property bool isCurrentViewRecipe: root.activeRecipe && (root.activeRecipe.name === modelData.name || root.activeRecipe.mode === modelData.mode)
+                                readonly property bool isRunningThis: root.isCooking && (root.runningModeText === modelData.mode || root.runningModeText === modelData.name)
 
-                                Repeater {
-                                    model: RecipesData.getRecipesByCategory(root.selectedCategory, "")
+                                color: isRunningThis
+                                       ? Qt.rgba(0.18, 0.75, 0.38, 0.35)
+                                       : (isCurrentViewRecipe
+                                          ? Qt.rgba(0.0, 0.45, 0.95, 0.32)
+                                          : (itemArea.pressed ? Qt.rgba(0.18, 0.26, 0.36, 0.90) : Qt.rgba(0.12, 0.18, 0.26, 0.85)))
+                                border.color: isRunningThis
+                                              ? Qt.rgba(0.40, 0.85, 0.55, 0.85)
+                                              : (isCurrentViewRecipe ? Qt.rgba(0.40, 0.80, 1.0, 0.85) : (itemArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.20) : Qt.rgba(1.0, 1.0, 1.0, 0.12)))
+                                border.width: (isRunningThis || isCurrentViewRecipe) ? 1.5 : 1
+                                scale: itemArea.pressed ? 0.96 : 1.0
+
+                                Behavior on scale { NumberAnimation { duration: 90 } }
+                                Behavior on color { ColorAnimation { duration: 100 } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: root.dp(4)
+                                    spacing: root.dp(4)
 
                                     Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: root.dp(46)
+                                        Layout.preferredWidth: root.dp(26)
+                                        Layout.preferredHeight: root.dp(26)
                                         radius: root.dp(6)
-                                        readonly property bool isCurrentViewRecipe: root.activeRecipe && (root.activeRecipe.name === modelData.name || root.activeRecipe.mode === modelData.mode)
-                                        readonly property bool isRunningThis: root.isCooking && (root.runningModeText === modelData.mode || root.runningModeText === modelData.name)
+                                        color: isRunningThis ? Qt.rgba(0.20, 0.70, 0.40, 0.25) : (isCurrentViewRecipe ? Qt.rgba(0.20, 0.60, 0.90, 0.25) : Qt.rgba(0.96, 0.62, 0.15, 0.20))
+                                        border.color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : Qt.rgba(0.96, 0.62, 0.15, 0.40))
+                                        border.width: 1
+                                        Layout.alignment: Qt.AlignVCenter
 
-                                        color: isRunningThis
-                                               ? Qt.rgba(0.18, 0.75, 0.38, 0.35)
-                                               : (isCurrentViewRecipe
-                                                  ? Qt.rgba(0.0, 0.45, 0.95, 0.32)
-                                                  : (itemArea.pressed ? Qt.rgba(0.18, 0.26, 0.36, 0.90) : Qt.rgba(0.12, 0.18, 0.26, 0.85)))
-                                        border.color: isRunningThis
-                                                      ? Qt.rgba(0.40, 0.85, 0.55, 0.85)
-                                                      : (isCurrentViewRecipe ? Qt.rgba(0.40, 0.80, 1.0, 0.85) : (itemArea.containsMouse ? Qt.rgba(1.0, 1.0, 1.0, 0.20) : Qt.rgba(1.0, 1.0, 1.0, 0.12)))
-                                        border.width: (isRunningThis || isCurrentViewRecipe) ? 1.5 : 1
-                                        scale: itemArea.pressed ? 0.96 : 1.0
+                                        Image {
+                                            anchors.centerIn: parent
+                                            width: root.dp(18)
+                                            height: root.dp(18)
+                                            sourceSize.width: root.dp(36)
+                                            sourceSize.height: root.dp(36)
+                                            source: RecipesData.getRecipeIcon(modelData.name, modelData.category)
+                                            fillMode: Image.PreserveAspectFit
+                                            smooth: true
+                                        }
+                                    }
 
-                                        Behavior on scale { NumberAnimation { duration: 90 } }
-                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 1
 
                                         RowLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: root.dp(4)
-                                            spacing: root.dp(4)
-
-                                            Rectangle {
-                                                Layout.preferredWidth: root.dp(26)
-                                                Layout.preferredHeight: root.dp(26)
-                                                radius: root.dp(6)
-                                                color: isRunningThis ? Qt.rgba(0.20, 0.70, 0.40, 0.25) : (isCurrentViewRecipe ? Qt.rgba(0.20, 0.60, 0.90, 0.25) : Qt.rgba(0.96, 0.62, 0.15, 0.20))
-                                                border.color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : Qt.rgba(0.96, 0.62, 0.15, 0.40))
-                                                border.width: 1
-                                                Layout.alignment: Qt.AlignVCenter
-
-                                                Image {
-                                                    anchors.centerIn: parent
-                                                    width: root.dp(18)
-                                                    height: root.dp(18)
-                                                    sourceSize.width: root.dp(36)
-                                                    sourceSize.height: root.dp(36)
-                                                    source: RecipesData.getRecipeIcon(modelData.name, modelData.category)
-                                                    fillMode: Image.PreserveAspectFit
-                                                    smooth: true
-                                                }
-                                            }
-
-                                            ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Text {
+                                                text: modelData.name
+                                                color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : "#ffffff")
+                                                font.pixelSize: root.fs(11)
+                                                font.bold: isCurrentViewRecipe
+                                                elide: Text.ElideRight
                                                 Layout.fillWidth: true
-                                                Layout.alignment: Qt.AlignVCenter
-                                                spacing: 1
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    Text {
-                                                        text: modelData.name
-                                                        color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : "#ffffff")
-                                                        font.pixelSize: root.fs(11)
-                                                        font.bold: isCurrentViewRecipe
-                                                        elide: Text.ElideRight
-                                                        Layout.fillWidth: true
-                                                    }
-                                                    Text {
-                                                        text: isRunningThis ? qsTr("运行中") : (isCurrentViewRecipe ? qsTr("查看中") : "")
-                                                        color: isRunningThis ? "#ffd666" : "#72d2ff"
-                                                        font.pixelSize: root.fs(9)
-                                                        font.bold: true
-                                                        visible: isCurrentViewRecipe || isRunningThis
-                                                    }
-                                                }
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: root.dp(3)
-                                                    Text {
-                                                        text: (root.getRecipeEstimatedTime(modelData.mode) || modelData.estimatedTime)
-                                                        color: isCurrentViewRecipe ? "#c2e9ff" : "#ffd666"
-                                                        font.pixelSize: root.fs(8)
-                                                        font.bold: true
-                                                    }
-                                                    Text {
-                                                        text: "· 保压" + modelData.pressureTime
-                                                        color: "#9db3c4"
-                                                        font.pixelSize: root.fs(8)
-                                                    }
-                                                }
+                                            }
+                                            Text {
+                                                text: isRunningThis ? qsTr("运行中") : (isCurrentViewRecipe ? qsTr("查看中") : "")
+                                                color: isRunningThis ? "#ffd666" : "#72d2ff"
+                                                font.pixelSize: root.fs(9)
+                                                font.bold: true
+                                                visible: isCurrentViewRecipe || isRunningThis
                                             }
                                         }
 
-                                        MouseArea {
-                                            id: itemArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onClicked: {
-                                                root.selectRecipeAndSync(modelData)
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: root.dp(3)
+                                            Text {
+                                                text: (root.getRecipeEstimatedTime(modelData.mode) || modelData.estimatedTime)
+                                                color: isCurrentViewRecipe ? "#c2e9ff" : "#ffd666"
+                                                font.pixelSize: root.fs(8)
+                                                font.bold: true
+                                            }
+                                            Text {
+                                                text: qsTr("· 保压") + modelData.pressureTime
+                                                color: "#9db3c4"
+                                                font.pixelSize: root.fs(8)
                                             }
                                         }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: itemArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        root.selectRecipeAndSync(modelData)
                                     }
                                 }
                             }
@@ -2470,102 +2356,95 @@ Popup {
                         border.width: 1
                         clip: true
 
-                        Flickable {
+                        ListView {
+                            id: portDishListView
                             anchors.fill: parent
                             anchors.margins: root.dp(4)
-                            contentWidth: portDishRow.implicitWidth + root.dp(8)
-                            contentHeight: height
+                            orientation: ListView.Horizontal
+                            spacing: root.dp(6)
+                            clip: true
                             boundsBehavior: Flickable.StopAtBounds
-                            flickableDirection: Flickable.HorizontalFlick
+                            model: (root.currentView === "more" && root.isPortrait)
+                                   ? RecipesData.getRecipesByCategory(root.selectedCategory, "")
+                                   : []
 
-                            RowLayout {
-                                id: portDishRow
-                                height: parent.height
-                                spacing: root.dp(6)
+                            delegate: Rectangle {
+                                width: root.dp(136)
+                                height: portDishListView.height
+                                radius: root.dp(6)
+                                readonly property bool isCurrentViewRecipe: root.activeRecipe && (root.activeRecipe.name === modelData.name || root.activeRecipe.mode === modelData.mode)
+                                readonly property bool isRunningThis: root.isCooking && (root.runningModeText === modelData.mode || root.runningModeText === modelData.name)
 
-                                Repeater {
-                                    model: RecipesData.getRecipesByCategory(root.selectedCategory, "")
+                                color: isRunningThis
+                                       ? Qt.rgba(0.18, 0.75, 0.38, 0.35)
+                                       : (isCurrentViewRecipe
+                                          ? Qt.rgba(0.0, 0.45, 0.95, 0.35)
+                                          : (portItemArea.pressed ? Qt.rgba(0.18, 0.26, 0.36, 0.90) : Qt.rgba(0.12, 0.18, 0.26, 0.85)))
+                                border.color: isRunningThis
+                                              ? Qt.rgba(0.40, 0.85, 0.55, 0.85)
+                                              : (isCurrentViewRecipe ? Qt.rgba(0.40, 0.80, 1.0, 0.85) : Qt.rgba(1.0, 1.0, 1.0, 0.12))
+                                border.width: (isRunningThis || isCurrentViewRecipe) ? 1.5 : 1
+                                scale: portItemArea.pressed ? 0.96 : 1.0
+
+                                Behavior on scale { NumberAnimation { duration: 80 } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: root.dp(4)
+                                    spacing: root.dp(5)
 
                                     Rectangle {
-                                        Layout.preferredWidth: root.dp(136)
-                                        implicitWidth: root.dp(136)
-                                        Layout.fillHeight: true
+                                        Layout.preferredWidth: root.dp(26)
+                                        Layout.preferredHeight: root.dp(26)
                                         radius: root.dp(6)
-                                        readonly property bool isCurrentViewRecipe: root.activeRecipe && (root.activeRecipe.name === modelData.name || root.activeRecipe.mode === modelData.mode)
-                                        readonly property bool isRunningThis: root.isCooking && (root.runningModeText === modelData.mode || root.runningModeText === modelData.name)
+                                        color: Qt.rgba(0.96, 0.62, 0.15, 0.20)
+                                        border.color: Qt.rgba(0.96, 0.62, 0.15, 0.35)
+                                        border.width: 1
+                                        Layout.alignment: Qt.AlignVCenter
 
-                                        color: isRunningThis
-                                               ? Qt.rgba(0.18, 0.75, 0.38, 0.35)
-                                               : (isCurrentViewRecipe
-                                                  ? Qt.rgba(0.0, 0.45, 0.95, 0.35)
-                                                  : (portItemArea.pressed ? Qt.rgba(0.18, 0.26, 0.36, 0.90) : Qt.rgba(0.12, 0.18, 0.26, 0.85)))
-                                        border.color: isRunningThis
-                                                      ? Qt.rgba(0.40, 0.85, 0.55, 0.85)
-                                                      : (isCurrentViewRecipe ? Qt.rgba(0.40, 0.80, 1.0, 0.85) : Qt.rgba(1.0, 1.0, 1.0, 0.12))
-                                        border.width: (isRunningThis || isCurrentViewRecipe) ? 1.5 : 1
-                                        scale: portItemArea.pressed ? 0.96 : 1.0
+                                        Image {
+                                            anchors.centerIn: parent
+                                            width: root.dp(16)
+                                            height: root.dp(16)
+                                            sourceSize.width: root.dp(32)
+                                            sourceSize.height: root.dp(32)
+                                            source: RecipesData.getRecipeIcon(modelData.name, modelData.category)
+                                            fillMode: Image.PreserveAspectFit
+                                            smooth: true
+                                        }
+                                    }
 
-                                        Behavior on scale { NumberAnimation { duration: 80 } }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 1
 
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: root.dp(4)
-                                            spacing: root.dp(5)
-
-                                            Rectangle {
-                                                Layout.preferredWidth: root.dp(26)
-                                                Layout.preferredHeight: root.dp(26)
-                                                radius: root.dp(6)
-                                                color: Qt.rgba(0.96, 0.62, 0.15, 0.20)
-                                                border.color: Qt.rgba(0.96, 0.62, 0.15, 0.35)
-                                                border.width: 1
-                                                Layout.alignment: Qt.AlignVCenter
-
-                                                Image {
-                                                    anchors.centerIn: parent
-                                                    width: root.dp(16)
-                                                    height: root.dp(16)
-                                                    sourceSize.width: root.dp(32)
-                                                    sourceSize.height: root.dp(32)
-                                                    source: RecipesData.getRecipeIcon(modelData.name, modelData.category)
-                                                    fillMode: Image.PreserveAspectFit
-                                                    smooth: true
-                                                }
-                                            }
-
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                Layout.alignment: Qt.AlignVCenter
-                                                spacing: 1
-
-                                                Text {
-                                                    text: modelData.name
-                                                    color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : "#ffffff")
-                                                    font.pixelSize: root.fs(11)
-                                                    font.bold: isCurrentViewRecipe
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-
-                                                Text {
-                                                    text: (root.getRecipeEstimatedTime(modelData.mode) || modelData.estimatedTime)
-                                                    color: isCurrentViewRecipe ? "#c2e9ff" : "#ffd666"
-                                                    font.pixelSize: root.fs(8.5)
-                                                    font.bold: true
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-                                            }
+                                        Text {
+                                            text: modelData.name
+                                            color: isRunningThis ? "#50e879" : (isCurrentViewRecipe ? "#72d2ff" : "#ffffff")
+                                            font.pixelSize: root.fs(11)
+                                            font.bold: isCurrentViewRecipe
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
                                         }
 
-                                        MouseArea {
-                                            id: portItemArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onClicked: {
-                                                root.selectRecipeAndSync(modelData)
-                                            }
+                                        Text {
+                                            text: (root.getRecipeEstimatedTime(modelData.mode) || modelData.estimatedTime)
+                                            color: isCurrentViewRecipe ? "#c2e9ff" : "#ffd666"
+                                            font.pixelSize: root.fs(8.5)
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
                                         }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: portItemArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        root.selectRecipeAndSync(modelData)
                                     }
                                 }
                             }
@@ -2638,466 +2517,6 @@ Popup {
                                     appController.setCookerPressureTime(root.customPressureTime)
                                 }
                                 appController.startCooker(root.selectedMode, "")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // ================= 4. 菜谱做法详情全屏浮层 (Recipe Detail Overlay - iOS 高对比液态磨砂) =================
-        Rectangle {
-            id: recipeDetailOverlay
-            z: 100
-            anchors.fill: parent
-            visible: root.showRecipeDetail && root.activeRecipe !== null
-            color: Qt.rgba(0.08, 0.12, 0.18, 0.98)
-            radius: root.panelRadius
-            border.color: Qt.rgba(1.0, 1.0, 1.0, 0.22)
-            border.width: 1
-            clip: true
-
-            // 左上浅冰蓝次表面漫反射微光
-            Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.margins: -root.dp(50)
-                width: root.dp(220)
-                height: root.dp(220)
-                radius: width / 2
-                color: Qt.rgba(0.20, 0.58, 0.95, 0.10)
-            }
-
-            // 右下紫晶微暖光晕
-            Rectangle {
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.margins: -root.dp(50)
-                width: root.dp(200)
-                height: root.dp(200)
-                radius: width / 2
-                color: Qt.rgba(0.42, 0.22, 0.68, 0.06)
-            }
-
-            // 阻断底层点击穿透
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {}
-            }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: root.dp(14)
-                spacing: root.dp(8)
-
-                // 详情头部
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: root.dp(8)
-
-                    Rectangle {
-                        Layout.preferredWidth: root.dp(34)
-                        Layout.preferredHeight: root.dp(34)
-                        radius: root.dp(8)
-                        color: Qt.rgba(0.96, 0.62, 0.15, 0.22)
-                        border.color: Qt.rgba(0.96, 0.62, 0.15, 0.45)
-                        border.width: 1
-                        Layout.alignment: Qt.AlignVCenter
-
-                        Image {
-                            anchors.centerIn: parent
-                            width: root.dp(22)
-                            height: root.dp(22)
-                            sourceSize.width: root.dp(44)
-                            sourceSize.height: root.dp(44)
-                            source: RecipesData.getRecipeIcon(root.activeRecipe ? root.activeRecipe.name : "", root.activeRecipe ? root.activeRecipe.category : "")
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                text: root.activeRecipe ? root.activeRecipe.name : ""
-                                color: "#ffffff"
-                                font.pixelSize: root.fs(16)
-                                font.bold: true
-                            }
-
-                            Rectangle {
-                                radius: root.dp(4)
-                                color: Qt.rgba(0.20, 0.70, 0.40, 0.25)
-                                border.color: Qt.rgba(0.40, 0.85, 0.55, 0.65)
-                                border.width: 1
-                                implicitWidth: catLabel.implicitWidth + root.dp(8)
-                                implicitHeight: root.dp(16)
-
-                                Text {
-                                    id: catLabel
-                                    anchors.centerIn: parent
-                                    text: root.activeRecipe ? root.activeRecipe.categoryName : ""
-                                    color: "#52e379"
-                                    font.pixelSize: root.fs(9)
-                                    font.bold: true
-                                }
-                            }
-
-                            // 烹饪工艺标签（如 "红烧"、"煲汤" 等）
-                            Rectangle {
-                                visible: root.detailPractice !== ""
-                                radius: root.dp(4)
-                                color: Qt.rgba(1.0, 0.80, 0.20, 0.25)
-                                border.color: Qt.rgba(1.0, 0.80, 0.20, 0.50)
-                                border.width: 1
-                                implicitWidth: practiceLabel.implicitWidth + root.dp(8)
-                                implicitHeight: root.dp(16)
-
-                                Text {
-                                    id: practiceLabel
-                                    anchors.centerIn: parent
-                                    text: root.detailPractice
-                                    color: "#ffd666"
-                                    font.pixelSize: root.fs(9)
-                                    font.bold: true
-                                }
-                            }
-
-                            // 数据源指示胶囊
-                            Rectangle {
-                                radius: root.dp(4)
-                                color: root.isCurrentRecipeFromHa ? Qt.rgba(0.15, 0.65, 0.35, 0.30) : Qt.rgba(0.15, 0.40, 0.70, 0.30)
-                                border.color: root.isCurrentRecipeFromHa ? Qt.rgba(0.40, 0.85, 0.55, 0.65) : Qt.rgba(0.35, 0.65, 0.95, 0.55)
-                                border.width: 1
-                                implicitWidth: overlaySourceRow.implicitWidth + root.dp(8)
-                                implicitHeight: root.dp(16)
-
-                                RowLayout {
-                                    id: overlaySourceRow
-                                    anchors.centerIn: parent
-                                    spacing: root.dp(3)
-
-                                    Rectangle {
-                                        width: root.dp(5)
-                                        height: root.dp(5)
-                                        radius: root.dp(2.5)
-                                        color: root.isCurrentRecipeFromHa ? "#52e379" : "#80d0ff"
-                                        Layout.alignment: Qt.AlignVCenter
-                                    }
-                                    Text {
-                                        text: root.isCurrentRecipeFromHa ? qsTr("HA 官方同步") : qsTr("名厨做法")
-                                        color: root.isCurrentRecipeFromHa ? "#52e379" : "#80d0ff"
-                                        font.pixelSize: root.fs(8)
-                                        font.bold: true
-                                    }
-                                }
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        // 属性标签组
-                        RowLayout {
-                            spacing: root.dp(8)
-                            Text {
-                                text: "预估总耗时: " + ((liveModel && liveModel.cookerEstimatedCookingTime) ? liveModel.cookerEstimatedCookingTime : (root.getRecipeEstimatedTime(root.activeRecipe ? root.activeRecipe.mode : "") || (root.activeRecipe ? root.activeRecipe.estimatedTime : "")))
-                                color: "#ffd666"
-                                font.pixelSize: root.fs(10)
-                                font.bold: true
-                            }
-                            Text {
-                                text: "· 建议保压: " + ((liveModel && liveModel.cookerHoldingDurationText) ? liveModel.cookerHoldingDurationText : (root.activeRecipe ? root.activeRecipe.pressureTime : ""))
-                                color: "#72d2ff"
-                                font.pixelSize: root.fs(10)
-                            }
-                            Text {
-                                visible: Boolean(liveModel && liveModel.cookerTaste)
-                                text: "· 口感: " + (liveModel ? liveModel.cookerTaste : "")
-                                color: "#52e379"
-                                font.pixelSize: root.fs(10)
-                            }
-                        }
-                    }
-
-                    CloseButton {
-                        Layout.preferredWidth: root.dp(36)
-                        Layout.preferredHeight: root.dp(36)
-                        iconSize: root.dp(16)
-                        onClicked: root.showRecipeDetail = false
-                    }
-                }
-
-                // 水平分割线
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 1
-                    color: Qt.rgba(1.0, 1.0, 1.0, 0.12)
-                }
-
-                // 可滚动做法详情内容
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-
-                    Flickable {
-                        id: detailFlickable
-                        anchors.fill: parent
-                        contentWidth: width
-                        contentHeight: detailCol.implicitHeight + root.dp(16)
-                        boundsBehavior: Flickable.StopAtBounds
-                        flickableDirection: Flickable.VerticalFlick
-
-                        ScrollBar.vertical: ScrollBar {
-                            anchors.right: parent.right
-                            anchors.rightMargin: -root.dp(2)
-                            policy: ScrollBar.AsNeeded
-                            width: root.dp(4)
-                        }
-
-                        ColumnLayout {
-                            id: detailCol
-                            width: parent.width - root.dp(10)
-                            spacing: root.dp(10)
-
-                            // 1. 菜品简介卡片
-                            Rectangle {
-                                Layout.fillWidth: true
-                                radius: root.dp(8)
-                                color: Qt.rgba(0.12, 0.18, 0.26, 0.85)
-                                border.color: Qt.rgba(1.0, 1.0, 1.0, 0.12)
-                                border.width: 1
-                                implicitHeight: Math.max(root.dp(30), descText.implicitHeight + root.dp(16))
-
-                                Text {
-                                    id: descText
-                                    x: root.dp(10)
-                                    y: root.dp(8)
-                                    width: Math.max(10, parent.width - root.dp(20))
-                                    text: root.detailDescription
-                                    color: "#c8dceb"
-                                    font.pixelSize: root.fs(11)
-                                    wrapMode: Text.WordWrap
-                                    lineHeight: 1.2
-                                }
-                            }
-
-                            // 2. 所需食材
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: root.dp(5)
-
-                                RowLayout {
-                                    spacing: root.dp(4)
-                                    Text {
-                                        text: qsTr("所需食材清单")
-                                        color: "#ffffff"
-                                        font.pixelSize: root.fs(12)
-                                        font.bold: true
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    Text {
-                                        visible: root.detailIngredients.length > 0
-                                        text: "共 " + root.detailIngredients.length + " 样"
-                                        color: "#8cb2cc"
-                                        font.pixelSize: root.fs(9)
-                                    }
-                                }
-
-                                // 食材标签 Flow 流式布局
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: root.dp(6)
-                                    visible: root.detailIngredients.length > 0
-
-                                    Repeater {
-                                        model: root.detailIngredients
-
-                                        Rectangle {
-                                            radius: root.dp(6)
-                                            color: Qt.rgba(0.16, 0.23, 0.32, 0.90)
-                                            border.color: Qt.rgba(1.0, 1.0, 1.0, 0.16)
-                                            border.width: 1
-                                            implicitHeight: root.dp(24)
-                                            implicitWidth: ingText.implicitWidth + root.dp(14)
-
-                                            Text {
-                                                id: ingText
-                                                anchors.centerIn: parent
-                                                text: modelData
-                                                color: "#e4f1fb"
-                                                font.pixelSize: root.fs(10)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // 默认食材备选提示
-                                Text {
-                                    visible: root.detailIngredients.length === 0
-                                    text: qsTr("根据食材分量切块，肉类焯水去腥，加入葱姜与适量调味料。")
-                                    color: "#8cb2cc"
-                                    font.pixelSize: root.fs(10)
-                                }
-                            }
-
-                            // 3. 制作步骤
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: root.dp(6)
-
-                                RowLayout {
-                                    spacing: root.dp(4)
-                                    Text {
-                                        text: qsTr("烹饪步骤指引")
-                                        color: "#ffffff"
-                                        font.pixelSize: root.fs(12)
-                                        font.bold: true
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: root.dp(5)
-                                    visible: root.detailSteps.length > 0
-
-                                    Repeater {
-                                        model: root.detailSteps
-
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            radius: root.dp(6)
-                                            color: Qt.rgba(0.13, 0.19, 0.27, 0.85)
-                                            border.color: Qt.rgba(1.0, 1.0, 1.0, 0.12)
-                                            border.width: 1
-                                            implicitHeight: Math.max(root.dp(28), overlayStepTxt.implicitHeight + root.dp(12))
-
-                                            Rectangle {
-                                                id: overlayStepBadge
-                                                x: root.dp(6)
-                                                y: root.dp(6)
-                                                width: root.dp(18)
-                                                height: root.dp(18)
-                                                radius: root.dp(9)
-                                                color: Qt.rgba(0.20, 0.70, 0.40, 0.35)
-                                                border.color: Qt.rgba(0.40, 0.85, 0.55, 0.75)
-                                                border.width: 1
-
-                                                Text {
-                                                    anchors.centerIn: parent
-                                                    text: String(index + 1)
-                                                    color: "#52e379"
-                                                    font.pixelSize: root.fs(9)
-                                                    font.bold: true
-                                                }
-                                            }
-
-                                            Text {
-                                                id: overlayStepTxt
-                                                x: root.dp(30)
-                                                y: root.dp(6)
-                                                width: Math.max(10, parent.width - root.dp(38))
-                                                text: modelData
-                                                color: "#e4f1fb"
-                                                font.pixelSize: root.fs(11)
-                                                wrapMode: Text.WordWrap
-                                                lineHeight: 1.15
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // 默认烹饪步骤
-                                Text {
-                                    visible: root.detailSteps.length === 0
-                                    text: qsTr("1. 将处理好的食材与适量清水/料汁加入电压力锅内胆；\n2. 旋转合盖并确保手柄锁止；\n3. 选择当前菜谱程序，点击下方按钮开始烹饪；\n4. 烹饪完成自动泄压后开盖享用。")
-                                    color: "#8cb2cc"
-                                    font.pixelSize: root.fs(10)
-                                    lineHeight: 1.2
-                                }
-                            }
-
-                            // 4. 大厨贴士
-                            Rectangle {
-                                visible: root.detailTips !== ""
-                                Layout.fillWidth: true
-                                radius: root.dp(8)
-                                color: Qt.rgba(0.24, 0.20, 0.10, 0.85)
-                                border.color: Qt.rgba(1.0, 0.80, 0.20, 0.45)
-                                border.width: 1
-                                implicitHeight: overlayTipsTitleRow.implicitHeight + overlayTipsTxt.implicitHeight + root.dp(18)
-
-                                RowLayout {
-                                    id: overlayTipsTitleRow
-                                    x: root.dp(8)
-                                    y: root.dp(6)
-                                    spacing: root.dp(4)
-                                    Text {
-                                        text: qsTr("大厨私房贴士")
-                                        color: "#ffd666"
-                                        font.pixelSize: root.fs(11)
-                                        font.bold: true
-                                    }
-                                }
-
-                                Text {
-                                    id: overlayTipsTxt
-                                    x: root.dp(8)
-                                    y: overlayTipsTitleRow.y + overlayTipsTitleRow.implicitHeight + root.dp(4)
-                                    width: Math.max(10, parent.width - root.dp(16))
-                                    text: root.detailTips
-                                    color: "#fff3d4"
-                                    font.pixelSize: root.fs(10)
-                                    wrapMode: Text.WordWrap
-                                    lineHeight: 1.15
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 底部操作按钮栏
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.dp(36)
-                    spacing: root.dp(8)
-
-                    GlassButton {
-                        Layout.preferredWidth: root.dp(114)
-                        Layout.fillHeight: true
-                        scaleUnit: root.scaleUnit
-                        styleType: "neutral"
-                        text: qsTr("返回菜谱列表")
-                        textPixelSize: root.fs(11)
-                        onClicked: root.showRecipeDetail = false
-                    }
-
-                    // 右侧动作按钮：根据运行状态展示为“正在烹饪中”或“开始烹饪”
-                    GlassButton {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        scaleUnit: root.scaleUnit
-                        readonly property bool isThisRunning: root.isCooking && root.activeRecipe && (root.runningModeText === root.activeRecipe.mode || root.runningModeText === root.activeRecipe.name)
-                        readonly property bool isOtherRunning: root.isCooking && !isThisRunning
-                        disabled: isThisRunning || isOtherRunning
-                        styleType: isThisRunning ? "accent" : (isOtherRunning ? "neutral" : "primary")
-                        text: {
-                            if (isThisRunning) {
-                                return qsTr("当前正在执行此菜谱烹饪程序 (%1)").arg(root.activeRecipe ? root.activeRecipe.name : "")
-                            }
-                            if (isOtherRunning) {
-                                return qsTr("电压力锅工作中 · 当前正在运行: %1").arg(root.runningModeText !== "" ? root.runningModeText : root.statusText)
-                            }
-                            return qsTr("以此菜谱开始烹饪 (%1)").arg(root.activeRecipe ? root.activeRecipe.name : "")
-                        }
-                        textPixelSize: root.fs(12)
-                        onClicked: {
-                            if (root.activeRecipe) {
-                                root.applyAndCookRecipe(root.activeRecipe)
                             }
                         }
                     }

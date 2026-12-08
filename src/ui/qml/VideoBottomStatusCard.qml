@@ -22,8 +22,8 @@ Rectangle {
     border.width: 1
     clip: true
 
-    // 智能提取全屋所有 HA 实体
-    readonly property var allHaActions: (typeof globalState !== "undefined" && globalState.haActionStates) ? globalState.haActionStates : []
+    // 智能提取全屋所有 HA 实体（不可见时不重复遍历）
+    readonly property var allHaActions: (cardRoot.visible && typeof globalState !== "undefined" && globalState.haActionStates) ? globalState.haActionStates : []
 
     // 提取所有“灯光”相关实体
     readonly property var lightActions: {
@@ -744,7 +744,7 @@ Rectangle {
         Item {
             id: purifierZone
             visible: cardRoot.showAirPurifier
-            width: cardRoot.thirdColWidth
+            width: (cardRoot.showBathHeater || cardRoot.showOtherDevices) ? cardRoot.thirdColWidth : cardRoot.secondColWidth
             height: parent.height
 
             Column {
@@ -875,7 +875,7 @@ Rectangle {
         Item {
             id: cameraZone
             visible: cardRoot.showCameras
-            width: cardRoot.thirdColWidth
+            width: (cardRoot.showBathHeater || cardRoot.showOtherDevices) ? cardRoot.thirdColWidth : cardRoot.secondColWidth
             height: parent.height
 
             Column {
@@ -937,8 +937,9 @@ Rectangle {
 
                         Rectangle {
                             readonly property bool isCurrent: appController.currentCameraIndex === (modelData.index !== undefined ? modelData.index : index)
+                            readonly property int visibleCamCount: Math.max(1, Math.min(appController.cameraPreviewModels.length, 3))
                             height: cardRoot.dp(22)
-                            width: Math.min((parent.width - (Math.min(appController.cameraPreviewModels.length, 3) - 1) * cardRoot.dp(5)) / Math.min(appController.cameraPreviewModels.length, 3), camText.implicitWidth + cardRoot.dp(16))
+                            width: Math.min((parent.width - (visibleCamCount - 1) * cardRoot.dp(5)) / visibleCamCount, camText.implicitWidth + cardRoot.dp(16))
                             radius: cardRoot.dp(11)
                             color: isCurrent ? Qt.rgba(0.20, 0.60, 1.0, 0.35) : Qt.rgba(1, 1, 1, 0.07)
                             border.color: isCurrent ? Qt.rgba(0.40, 0.80, 1.0, 0.80) : Qt.rgba(1, 1, 1, 0.08)
@@ -946,7 +947,7 @@ Rectangle {
                             Text {
                                 id: camText
                                 anchors.centerIn: parent
-                                text: modelData.cameraName || qsTr("通道 %1").arg(index + 1)
+                                text: modelData.name || modelData.cameraName || qsTr("通道 %1").arg(index + 1)
                                 color: parent.isCurrent ? "#ffffff" : "#8ea3b5"
                                 font.pixelSize: cardRoot.fs(9)
                                 font.bold: parent.isCurrent

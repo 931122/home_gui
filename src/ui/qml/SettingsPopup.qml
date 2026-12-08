@@ -715,7 +715,6 @@ GlassPopup {
                                 text: qsTr("🌐 打开扫码登录 / 网页授权")
                                 textPixelSize: root.fs(12)
                                 onClicked: {
-                                    console.log("[SettingsPopup] 扫码登录 requested!")
                                     root.intercomLoginRequested()
                                 }
                             }

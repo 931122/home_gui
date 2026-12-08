@@ -281,24 +281,25 @@ void main() {
     float detectedLum = 0.5;
 
     if (ubuf.hasSource > 0.5) {
-        vec2 sourceSize = ubuf.resolution + ubuf.capturePadding * 2.0;
-        vec2 texel = vec2(1.0 / max(sourceSize.x / max(ubuf.downsampleScale, 1.0), 1.0),
-                          1.0 / max(sourceSize.y / max(ubuf.downsampleScale, 1.0), 1.0)) * mix(0.35, 3.2, clamp(ubuf.blurAmount, 0.0, 1.0));
-        vec3 c0 = sampleBackdrop(uvRefr) * 0.2270;
-        vec3 c1 = sampleBackdrop(uvRefr + vec2(-texel.x, -texel.y)) * 0.1470;
-        vec3 c2 = sampleBackdrop(uvRefr + vec2( texel.x, -texel.y)) * 0.1470;
-        vec3 c3 = sampleBackdrop(uvRefr + vec2(-texel.x,  texel.y)) * 0.1470;
-        vec3 c4 = sampleBackdrop(uvRefr + vec2( texel.x,  texel.y)) * 0.1470;
-        vec3 c5 = sampleBackdrop(uvRefr + vec2(-texel.x * 2.2, 0.0)) * 0.0462;
-        vec3 c6 = sampleBackdrop(uvRefr + vec2( texel.x * 2.2, 0.0)) * 0.0462;
-        vec3 c7 = sampleBackdrop(uvRefr + vec2(0.0, -texel.y * 2.2)) * 0.0462;
-        vec3 c8 = sampleBackdrop(uvRefr + vec2(0.0,  texel.y * 2.2)) * 0.0462;
-
-        vec3 blurred = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8;
-
-        // 纯净背景折射结合清晰与模糊（无彩虹色散杂色）
         vec3 clearCol = sampleBackdrop(uvRefr);
-        bgColor = mix(clearCol, blurred, blurWeight);
+        if (blurWeight > 0.001) {
+            vec2 sourceSize = ubuf.resolution + ubuf.capturePadding * 2.0;
+            vec2 texel = vec2(1.0 / max(sourceSize.x / max(ubuf.downsampleScale, 1.0), 1.0),
+                              1.0 / max(sourceSize.y / max(ubuf.downsampleScale, 1.0), 1.0)) * mix(0.35, 3.2, clamp(ubuf.blurAmount, 0.0, 1.0));
+            vec3 c0 = clearCol * 0.2270;
+            vec3 c1 = sampleBackdrop(uvRefr + vec2(-texel.x, -texel.y)) * 0.1470;
+            vec3 c2 = sampleBackdrop(uvRefr + vec2( texel.x, -texel.y)) * 0.1470;
+            vec3 c3 = sampleBackdrop(uvRefr + vec2(-texel.x,  texel.y)) * 0.1470;
+            vec3 c4 = sampleBackdrop(uvRefr + vec2( texel.x,  texel.y)) * 0.1470;
+            vec3 c5 = sampleBackdrop(uvRefr + vec2(-texel.x * 2.2, 0.0)) * 0.0462;
+            vec3 c6 = sampleBackdrop(uvRefr + vec2( texel.x * 2.2, 0.0)) * 0.0462;
+            vec3 c7 = sampleBackdrop(uvRefr + vec2(0.0, -texel.y * 2.2)) * 0.0462;
+            vec3 c8 = sampleBackdrop(uvRefr + vec2(0.0,  texel.y * 2.2)) * 0.0462;
+            vec3 blurred = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8;
+            bgColor = mix(clearCol, blurred, blurWeight);
+        } else {
+            bgColor = clearCol;
+        }
 
         // 苹果 Vibrancy 饱和度提亮
         detectedLum = dot(bgColor, vec3(0.2126, 0.7152, 0.0722));

@@ -37,6 +37,14 @@ Item {
         }
     }
 
+    onActiveBlurChanged: {
+        if (activeBlur) {
+            bgCapture.scheduleUpdate()
+        }
+    }
+    onWidthChanged: if (visible) bgCapture.scheduleUpdate()
+    onHeightChanged: if (visible) bgCapture.scheduleUpdate()
+
     ShaderEffectSource {
         id: bgCapture
         anchors.fill: parent
@@ -44,7 +52,8 @@ Item {
         textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.25)), Math.max(1, Math.round(root.height * 0.25)))
         smooth: true
         recursive: false
-        live: root.activeBlur || root.blurFactor > 0.001
+        // 过渡期间动态捕获，完全模糊到位后冻结静态快照，避免弹窗开启时每帧重绘整屏 RTSP 场景
+        live: root.blurFactor > 0.001 && root.blurFactor < 0.999
         visible: false
     }
 

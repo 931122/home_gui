@@ -5,6 +5,7 @@
 #include <QSize>
 #include <QThread>
 #include <QUrl>
+#include <atomic>
 
 #include "modules/video/backends/abstractvideobackend.h"
 
@@ -16,9 +17,10 @@ public:
     explicit LibavDecodeThread(QObject *parent = nullptr);
 
     void configure(const QUrl &source, const VideoConfig &config, const QSize &targetSize, bool networkOnline);
+    void setTargetSize(const QSize &targetSize);
     void requestStop();
     void setNetworkOnline(bool online);
-    bool stopRequested();
+    bool stopRequested() const;
 
 signals:
     void frameReady(const QImage &image);
@@ -38,8 +40,10 @@ private:
     QUrl m_source;
     VideoConfig m_config;
     QSize m_targetSize;
-    bool m_stopRequested = false;
-    bool m_networkOnline = true;
+    std::atomic<int> m_targetWidth{0};
+    std::atomic<int> m_targetHeight{0};
+    std::atomic<bool> m_stopRequested{false};
+    std::atomic<bool> m_networkOnline{true};
 };
 
 class LibavVideoBackend : public AbstractVideoBackend
@@ -56,6 +60,7 @@ public slots:
     void start(const QUrl &source, const VideoConfig &config, const QSize &targetSize) override;
     void stop() override;
     void setNetworkOnline(bool online) override;
+    void setTargetSize(const QSize &targetSize) override;
 
 private:
     LibavDecodeThread m_decodeThread;

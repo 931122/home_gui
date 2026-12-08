@@ -406,6 +406,8 @@ void XiaozhiWorker::connectWebSocket()
     }
 
     if (m_webSocket != nullptr) {
+        disconnect(m_webSocket, nullptr, this, nullptr);
+        m_webSocket->close();
         m_webSocket->deleteLater();
         m_webSocket = nullptr;
     }
@@ -712,7 +714,7 @@ void XiaozhiWorker::sendUiState(DeviceState state)
     }
     QJsonObject payload;
     payload.insert(QStringLiteral("state"), static_cast<int>(state));
-    m_uiSocket->writeDatagram(compactJson(payload), QHostAddress::LocalHost, UiPortDown);
+    m_uiSocket->writeDatagram(compactJson(payload), QHostAddress::LocalHost, UiPortUp);
 }
 
 void XiaozhiWorker::sendUiText(const QString &text)
@@ -724,7 +726,7 @@ void XiaozhiWorker::sendUiText(const QString &text)
     }
     QJsonObject payload;
     payload.insert(QStringLiteral("text"), text);
-    m_uiSocket->writeDatagram(compactJson(payload), QHostAddress::LocalHost, UiPortDown);
+    m_uiSocket->writeDatagram(compactJson(payload), QHostAddress::LocalHost, UiPortUp);
 }
 
 void XiaozhiWorker::setOverlayVisible(bool visible)
@@ -845,9 +847,15 @@ XiaozhiModule::XiaozhiModule(GlobalState *globalState, QObject *parent)
 
 XiaozhiModule::~XiaozhiModule()
 {
-    stop();
-    m_workerThread.quit();
-    m_workerThread.wait();
+    if (m_workerThread.isRunning()) {
+        if (QThread::currentThread() != &m_workerThread) {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::BlockingQueuedConnection);
+        } else {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::DirectConnection);
+        }
+        m_workerThread.quit();
+        m_workerThread.wait();
+    }
 }
 
 QString XiaozhiModule::name() const

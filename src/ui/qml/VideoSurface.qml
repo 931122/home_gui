@@ -21,8 +21,5 @@ Item {
                 globalState.activeVideoDecoder = activeDecoder
             }
         }
-        Component.onCompleted: {
-            console.log("[VideoSurface] Completed! videoSource:", appController.videoSource, "videoEnabled:", appController.videoEnabled, "isScreenOff:", appController.isScreenOff)
-        }
     }
 }

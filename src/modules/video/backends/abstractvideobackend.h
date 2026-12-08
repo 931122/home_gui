@@ -22,6 +22,7 @@ public slots:
     virtual void start(const QUrl &source, const VideoConfig &config, const QSize &targetSize) = 0;
     virtual void stop() = 0;
     virtual void setNetworkOnline(bool online) = 0;
+    virtual void setTargetSize(const QSize &targetSize) { Q_UNUSED(targetSize); }
 
 signals:
     void frameReady(const QImage &image);

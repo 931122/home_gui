@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import HomeGui 1.0
 import HomeGui.LiquidGlass 1.0
-import "CookerRecipes.js" as RecipesData
+import "CookerTimeUtils.js" as CookerTimeUtils
 import "SteamerData.js" as SteamerData
 
 Rectangle {
@@ -212,7 +212,7 @@ Rectangle {
             if (!model.active) return 0.0
             var isKw = !!(model.cookerIsKeepWarm || model.is_keep_warm || (model.stateText && model.stateText.indexOf("保温") !== -1))
             if (isKw) return 0.45
-            var lt = RecipesData.formatCookerTime(model)
+            var lt = CookerTimeUtils.formatCookerTime(model)
             var mins = parseInt(lt)
             if (!isNaN(mins) && mins > 0) {
                 return Math.max(0.15, Math.min(0.95, 1.0 - (mins / 50.0)))
@@ -702,7 +702,7 @@ Rectangle {
                                 if (actionDelegate.isActive && m) {
                                     var mode = (m.cookerRunningMode || m.cookerCurrentMode || "").trim()
                                     var phase = (m.cookerPhaseZh || "").trim()
-                                    var lt = RecipesData.formatCookerTime(m)
+                                    var lt = CookerTimeUtils.formatCookerTime(m)
                                     var isKw = !!(m.cookerIsKeepWarm || m.is_keep_warm || st.indexOf("保温") !== -1)
 
                                     var parts = []

@@ -30,8 +30,6 @@ Rectangle {
         anchors.margins: fullscreen ? 0 : 1
         active: appController.videoEnabled
         source: "qrc:/qml/VideoSurface.qml"
-        onStatusChanged: console.log("[VideoPanel] videoLoader status:", status, "active:", active, "source:", source)
-        onLoaded: console.log("[VideoPanel] videoLoader loaded successfully!")
     }
 
     MouseArea {

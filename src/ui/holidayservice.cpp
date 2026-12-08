@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -149,6 +150,7 @@ void HolidayService::requestYear(int year, int sourceIndex)
     m_activeRequestSourceIndex = sourceIndex;
 
     QNetworkRequest request{QUrl(url)};
+    request.setTransferTimeout(8000);
     QNetworkReply *reply = m_networkAccessManager->get(request);
     m_activeReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply, year, sourceIndex]() {
@@ -202,12 +204,15 @@ bool HolidayService::storeYearToCache(int year, const QByteArray &payload) const
     const QString path = cacheFilePath(year);
     QFileInfo info(path);
     QDir().mkpath(info.absolutePath());
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
         return false;
     }
-    file.write(payload);
-    return file.error() == QFile::NoError;
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
 }
 
 bool HolidayService::applyYearPayload(int year, const QByteArray &payload)
@@ -217,7 +222,11 @@ bool HolidayService::applyYearPayload(int year, const QByteArray &payload)
         return false;
     }
 
-    const QJsonArray days = document.object().value(QStringLiteral("days")).toArray();
+    const QJsonValue daysVal = document.object().value(QStringLiteral("days"));
+    if (!daysVal.isArray()) {
+        return false;
+    }
+    const QJsonArray days = daysVal.toArray();
     QHash<QString, HolidayDay> yearMap;
     for (const QJsonValue &value : days) {
         const QJsonObject object = value.toObject();
@@ -233,6 +242,10 @@ bool HolidayService::applyYearPayload(int year, const QByteArray &payload)
         day.isHoliday = isOffDay;
         day.isWorkday = !day.isHoliday;
         yearMap.insert(date, day);
+    }
+
+    if (yearMap.isEmpty()) {
+        return false;
     }
 
     m_yearData.insert(year, yearMap);

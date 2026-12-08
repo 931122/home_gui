@@ -57,6 +57,7 @@ private:
     GstElement *m_pipeline = nullptr;
     GstElement *m_appSink = nullptr;
     GstBus *m_bus = nullptr;
+    unsigned long m_newSampleHandlerId = 0;
     QList<GstreamerPipelineCandidate> m_candidates;
     int m_candidateIndex = -1;
     bool m_frameReceived = false;

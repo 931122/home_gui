@@ -5,13 +5,26 @@
 #import <Foundation/Foundation.h>
 
 #include <QDebug>
+#include <QtEndian>
 #include <cmath>
 
 namespace {
 
 static AVAudioRecorder *sAudioRecorder = nil;
 static NSString *sPcmFilePath = nil;
-static AudioRecorder *sActiveRecorder = nullptr;
+
+static void releaseRecorder()
+{
+    if (sAudioRecorder) {
+        if ([sAudioRecorder isRecording]) {
+            [sAudioRecorder stop];
+        }
+#if !__has_feature(objc_arc)
+        [sAudioRecorder release];
+#endif
+        sAudioRecorder = nil;
+    }
+}
 
 static NSString *getRecordFilePath()
 {
@@ -82,12 +95,7 @@ bool startRecording(AudioRecorder *recorder)
         }
 
         // Stop any previous recording
-        if (sAudioRecorder) {
-            if ([sAudioRecorder isRecording]) {
-                [sAudioRecorder stop];
-            }
-            sAudioRecorder = nil;
-        }
+        releaseRecorder();
 
         NSString *filePath = getRecordFilePath();
         [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];
@@ -105,6 +113,8 @@ bool startRecording(AudioRecorder *recorder)
 
         sAudioRecorder = [[AVAudioRecorder alloc] initWithURL:url settings:settings error:&err];
         if (err || !sAudioRecorder) {
+            releaseRecorder();
+            [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
             qWarning() << "[AudioRecorderIos] AVAudioRecorder init failed:" << (err ? QString::fromNSString(err.localizedDescription) : "unknown");
             emit recorder->errorOccurred(QObject::tr("创建录音器失败: %1").arg(err ? QString::fromNSString(err.localizedDescription) : QString()));
             return false;
@@ -116,12 +126,13 @@ bool startRecording(AudioRecorder *recorder)
         }
 
         if (![sAudioRecorder record]) {
+            releaseRecorder();
+            [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
             qWarning() << "[AudioRecorderIos] record failed";
             emit recorder->errorOccurred(QObject::tr("启动录音失败"));
             return false;
         }
 
-        sActiveRecorder = recorder;
         qInfo() << "[AudioRecorderIos] AVAudioRecorder started recording to" << QString::fromNSString(filePath);
         return true;
     }
@@ -134,14 +145,11 @@ QByteArray stopRecording()
             return QByteArray();
         }
 
-        if ([sAudioRecorder isRecording]) {
-            [sAudioRecorder stop];
-        }
-        sAudioRecorder = nil;
-        sActiveRecorder = nullptr;
+        releaseRecorder();
 
         NSString *filePath = getRecordFilePath();
         NSData *fileData = [NSData dataWithContentsOfFile:filePath];
+        [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];
 
         AVAudioSession *session = [AVAudioSession sharedInstance];
         NSError *err = nil;
@@ -152,18 +160,36 @@ QByteArray stopRecording()
             return QByteArray();
         }
 
-        QByteArray wavBytes(reinterpret_cast<const char *>([fileData bytes]), static_cast<int>([fileData length]));
-        qInfo() << "[AudioRecorderIos] Total recorded WAV bytes:" << wavBytes.size();
+        const char *raw = reinterpret_cast<const char *>([fileData bytes]);
+        const int totalLen = static_cast<int>([fileData length]);
+        qInfo() << "[AudioRecorderIos] Total recorded WAV bytes:" << totalLen;
 
-        // Extract raw PCM: search for the 'data' chunk in WAV header
-        const int dataIdx = wavBytes.indexOf("data");
+        // 按 RIFF WAV 块结构遍历提取 data chunk，避免误匹配元数据或包含尾部 chunk
         QByteArray pcmData;
-        if (dataIdx >= 0 && dataIdx + 8 < wavBytes.size()) {
-            pcmData = wavBytes.mid(dataIdx + 8);
-        } else if (wavBytes.size() > 44) {
-            pcmData = wavBytes.mid(44);
-        } else {
-            pcmData = wavBytes;
+        if (totalLen >= 12 && memcmp(raw, "RIFF", 4) == 0 && memcmp(raw + 8, "WAVE", 4) == 0) {
+            int offset = 12;
+            while (offset + 8 <= totalLen) {
+                const quint32 chunkSize = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(raw + offset + 4));
+                const int payloadStart = offset + 8;
+                const int available = totalLen - payloadStart;
+                const int clampedSize = static_cast<int>(qMin<quint64>(chunkSize, static_cast<quint64>(qMax(0, available))));
+                if (memcmp(raw + offset, "data", 4) == 0) {
+                    pcmData = QByteArray(raw + payloadStart, clampedSize);
+                    break;
+                }
+                const quint64 step = 8ULL + static_cast<quint64>(chunkSize) + (chunkSize & 1U);
+                if (step == 0 || static_cast<quint64>(offset) + step > static_cast<quint64>(totalLen)) {
+                    break;
+                }
+                offset += static_cast<int>(step);
+            }
+        }
+        if (pcmData.isEmpty()) {
+            if (totalLen > 44) {
+                pcmData = QByteArray(raw + 44, totalLen - 44);
+            } else {
+                pcmData = QByteArray(raw, totalLen);
+            }
         }
 
         qInfo() << "[AudioRecorderIos] Extracted raw 16kHz mono PCM bytes:" << pcmData.size();
@@ -174,13 +200,7 @@ QByteArray stopRecording()
 void cancelRecording()
 {
     @autoreleasepool {
-        if (sAudioRecorder) {
-            if ([sAudioRecorder isRecording]) {
-                [sAudioRecorder stop];
-            }
-            sAudioRecorder = nil;
-        }
-        sActiveRecorder = nullptr;
+        releaseRecorder();
 
         NSString *filePath = getRecordFilePath();
         [[NSFileManager defaultManager] removeItemAtPath:filePath error:nil];

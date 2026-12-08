@@ -915,11 +915,14 @@ void IntercomModule::login(const QString &username, const QString &password)
     // 步骤 1: 请求 micoapi 的 serviceLogin 获得 _sign, qs, callback
     const QUrl url(QStringLiteral("https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true"));
     QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
     request.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
     if (m_currentReply) {
+        m_currentReply->disconnect(this);
         m_currentReply->abort();
         m_currentReply->deleteLater();
+        m_currentReply = nullptr;
     }
     m_currentReply = m_networkManager.get(request);
     connect(m_currentReply, &QNetworkReply::finished, this, &IntercomModule::handleLoginStep1Reply);
@@ -927,9 +930,11 @@ void IntercomModule::login(const QString &username, const QString &password)
 
 void IntercomModule::handleLoginStep1Reply()
 {
-    if (!m_currentReply) return;
-    QNetworkReply *reply = m_currentReply;
-    m_currentReply = nullptr;
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply) return;
+    if (m_currentReply == reply) {
+        m_currentReply = nullptr;
+    }
     reply->deleteLater();
 
     if (reply->error() != QNetworkReply::NoError) {
@@ -1369,13 +1374,17 @@ void IntercomModule::startQrLogin()
         globalState()->setIntercomQrLoginStatus(tr("正在获取登录二维码与网页地址..."));
     }
 
+    ++m_qrSessionId;
     const QUrl url(QStringLiteral("https://account.xiaomi.com/longPolling/loginUrl?_qrsize=480&sid=micoapi&_locale=zh_CN"));
     QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
     request.setRawHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
 
     if (m_currentReply) {
+        m_currentReply->disconnect(this);
         m_currentReply->abort();
         m_currentReply->deleteLater();
+        m_currentReply = nullptr;
     }
     m_currentReply = m_networkManager.get(request);
     connect(m_currentReply, &QNetworkReply::finished, this, &IntercomModule::handleQrLoginUrlReply);
@@ -1384,12 +1393,21 @@ void IntercomModule::startQrLogin()
 void IntercomModule::cancelQrLogin()
 {
     m_qrLoggingIn = false;
+    ++m_qrSessionId;
+    if (m_currentReply) {
+        m_currentReply->disconnect(this);
+        m_currentReply->abort();
+        m_currentReply->deleteLater();
+        m_currentReply = nullptr;
+    }
     if (m_qrPollReply) {
+        m_qrPollReply->disconnect(this);
         m_qrPollReply->abort();
         m_qrPollReply->deleteLater();
         m_qrPollReply = nullptr;
     }
     if (m_qrLocationReply) {
+        m_qrLocationReply->disconnect(this);
         m_qrLocationReply->abort();
         m_qrLocationReply->deleteLater();
         m_qrLocationReply = nullptr;
@@ -1402,9 +1420,11 @@ void IntercomModule::cancelQrLogin()
 
 void IntercomModule::handleQrLoginUrlReply()
 {
-    if (!m_currentReply) return;
-    QNetworkReply *reply = m_currentReply;
-    m_currentReply = nullptr;
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply) return;
+    if (m_currentReply == reply) {
+        m_currentReply = nullptr;
+    }
     reply->deleteLater();
 
     if (!m_qrLoggingIn) return;
@@ -1442,7 +1462,7 @@ void IntercomModule::handleQrLoginUrlReply()
     m_qrTimeoutSec = obj.value(QStringLiteral("timeout")).toInt(300);
     m_qrStartTimeSec = QDateTime::currentSecsSinceEpoch();
 
-    qInfo() << "[IntercomModule] QR login parameters received: qr=" << m_qrImageUrl << "loginUrl=" << m_qrWebUrl << "lp=" << m_qrLpUrl;
+    qInfo() << "[IntercomModule] QR login parameters received (timeout=" << m_qrTimeoutSec << "s)";
 
     if (globalState()) {
         globalState()->setIntercomQrImageUrl(m_qrImageUrl);
@@ -1470,6 +1490,7 @@ void IntercomModule::pollQrLogin()
     }
 
     if (m_qrPollReply) {
+        m_qrPollReply->disconnect(this);
         m_qrPollReply->abort();
         m_qrPollReply->deleteLater();
         m_qrPollReply = nullptr;
@@ -1486,18 +1507,25 @@ void IntercomModule::pollQrLogin()
 
 void IntercomModule::handleQrPollReply()
 {
-    if (!m_qrPollReply) return;
-    QNetworkReply *reply = m_qrPollReply;
-    m_qrPollReply = nullptr;
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply) return;
+    if (m_qrPollReply == reply) {
+        m_qrPollReply = nullptr;
+    }
     reply->deleteLater();
 
     if (!m_qrLoggingIn) return;
 
+    const int sessionId = m_qrSessionId;
     if (reply->error() != QNetworkReply::NoError) {
         if (reply->error() != QNetworkReply::OperationCanceledError) {
             const qint64 elapsed = QDateTime::currentSecsSinceEpoch() - m_qrStartTimeSec;
             if (elapsed < m_qrTimeoutSec) {
-                QTimer::singleShot(600, this, &IntercomModule::pollQrLogin);
+                QTimer::singleShot(1500, this, [this, sessionId]() {
+                    if (m_qrLoggingIn && m_qrSessionId == sessionId) {
+                        pollQrLogin();
+                    }
+                });
                 return;
             }
         }
@@ -1516,7 +1544,11 @@ void IntercomModule::handleQrPollReply()
 
     const QJsonDocument doc = QJsonDocument::fromJson(data);
     if (!doc.isObject()) {
-        QTimer::singleShot(1000, this, &IntercomModule::pollQrLogin);
+        QTimer::singleShot(1000, this, [this, sessionId]() {
+            if (m_qrLoggingIn && m_qrSessionId == sessionId) {
+                pollQrLogin();
+            }
+        });
         return;
     }
 
@@ -1558,12 +1590,15 @@ void IntercomModule::handleQrPollReply()
                     << "host=" << QUrl(stsUrl).host();
             const QUrl locUrl(stsUrl);
             QNetworkRequest locReq(locUrl);
+            locReq.setTransferTimeout(15000);
             locReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
             locReq.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
             if (m_qrLocationReply) {
+                m_qrLocationReply->disconnect(this);
                 m_qrLocationReply->abort();
                 m_qrLocationReply->deleteLater();
+                m_qrLocationReply = nullptr;
             }
             m_qrLocationReply = m_networkManager.get(locReq);
             connect(m_qrLocationReply, &QNetworkReply::finished, this, &IntercomModule::handleQrLocationReply);
@@ -1583,14 +1618,20 @@ void IntercomModule::handleQrPollReply()
         }
     }
 
-    QTimer::singleShot(800, this, &IntercomModule::pollQrLogin);
+    QTimer::singleShot(800, this, [this, sessionId]() {
+        if (m_qrLoggingIn && m_qrSessionId == sessionId) {
+            pollQrLogin();
+        }
+    });
 }
 
 void IntercomModule::handleQrLocationReply()
 {
-    if (!m_qrLocationReply) return;
-    QNetworkReply *reply = m_qrLocationReply;
-    m_qrLocationReply = nullptr;
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply) return;
+    if (m_qrLocationReply == reply) {
+        m_qrLocationReply = nullptr;
+    }
     reply->deleteLater();
 
     if (!m_qrLoggingIn) return;
@@ -2117,8 +2158,8 @@ void IntercomModule::handleOAuthAuthorizeRedirect(QNetworkReply *reply, const QS
                 postData.addQueryItem(QStringLiteral("_json"), QStringLiteral("true"));
 
                 const QByteArray postBody = postData.toString(QUrl::FullyEncoded).toUtf8();
-                qInfo() << "[IntercomModule] POST body:" << postBody;
-                qInfo() << "[IntercomModule] POST cookies:" << cookieParts.join(QStringLiteral("; "));
+                postReq.setTransferTimeout(15000);
+                qInfo() << "[IntercomModule] Submitting OAuth confirmation POST (bodyLen=" << postBody.size() << ", cookies=" << cookieParts.size() << ")";
 
                 QNetworkReply *postReply = m_networkManager.post(postReq, postBody);
                 connect(postReply, &QNetworkReply::finished, this, [this, postReply, userId, passToken, hopCount]() {
@@ -2136,8 +2177,9 @@ void IntercomModule::handleOAuthAuthorizeRedirect(QNetworkReply *reply, const QS
                 followQ.removeAllQueryItems(QStringLiteral("_json"));
                 followUrl.setQuery(followQ);
 
-                qInfo() << "[IntercomModule] Authorize returned confirmation followup, following (without _json) to:" << followUrl.toString();
+                qInfo() << "[IntercomModule] Authorize returned confirmation followup, following host=" << followUrl.host();
                 QNetworkRequest followReq{followUrl};
+                followReq.setTransferTimeout(15000);
                 followReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
                 followReq.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
@@ -2178,7 +2220,7 @@ void IntercomModule::handleOAuthAuthorizeRedirect(QNetworkReply *reply, const QS
 
             const QString codeInObj = dataObj.value(QStringLiteral("code")).toString();
             if (!codeInObj.isEmpty()) {
-                qInfo() << "[IntercomModule] Found OAuth code directly in JSON data:" << codeInObj;
+                qInfo() << "[IntercomModule] Found OAuth code in JSON data (len=" << codeInObj.size() << ")";
                 requestOAuthTokenByCode(codeInObj);
                 return;
             }
@@ -2192,7 +2234,7 @@ void IntercomModule::handleOAuthAuthorizeRedirect(QNetworkReply *reply, const QS
                 QUrlQuery locQ(locUrl.query());
                 QString codeInLoc = locQ.queryItemValue(QStringLiteral("code"));
                 if (!codeInLoc.isEmpty()) {
-                    qInfo() << "[IntercomModule] Extracted OAuth code from location:" << codeInLoc;
+                    qInfo() << "[IntercomModule] Extracted OAuth code from location (len=" << codeInLoc.size() << ")";
                     requestOAuthTokenByCode(codeInLoc);
                     return;
                 }
@@ -2225,6 +2267,7 @@ void IntercomModule::requestOAuthTokenByCode(const QString &authCode)
         .arg(QString::fromUtf8(QUrl::toPercentEncoding(authCode))));
 
     QNetworkRequest req(tokenUrl);
+    req.setTransferTimeout(15000);
     req.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
     qInfo() << "[IntercomModule] Exchanging authCode for access_token and refresh_token...";
@@ -2239,7 +2282,7 @@ void IntercomModule::requestOAuthTokenByCode(const QString &authCode)
         }
 
         const QByteArray data = reply->readAll();
-        qInfo() << "[IntercomModule] OAuth code exchange reply:" << data;
+        qInfo() << "[IntercomModule] OAuth code exchange reply received (bytes=" << data.size() << ")";
 
         const QJsonDocument doc = QJsonDocument::fromJson(data);
         if (!doc.isObject()) {
@@ -2590,7 +2633,13 @@ void IntercomModule::handleFetchRoomsReply()
     const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     qInfo() << "[IntercomModule::handleFetchRoomsReply] statusCode:" << statusCode << "error:" << reply->errorString();
     if (statusCode == 401) {
-        qWarning() << "[IntercomModule] Fetch rooms unauthorized (401), attempting token refresh / re-exchange...";
+        if (m_oauth401RetryCount >= 2) {
+            qWarning() << "[IntercomModule] Fetch rooms 401 retry limit reached; please re-login.";
+            initDefaultRooms();
+            return;
+        }
+        ++m_oauth401RetryCount;
+        qWarning() << "[IntercomModule] Fetch rooms unauthorized (401), attempting token refresh / re-exchange (attempt" << m_oauth401RetryCount << ")...";
         m_config.serviceToken.clear();
         if (!m_config.passToken.isEmpty()) {
             exchangeOAuthTokenWithPassToken();
@@ -2602,8 +2651,14 @@ void IntercomModule::handleFetchRoomsReply()
     }
 
     if (statusCode == 500) {
+        if (m_fetchRooms500RetryCount >= 2) {
+            qWarning() << "[IntercomModule] Fetch rooms 500 retry limit reached for homeId:" << m_config.homeId;
+            initDefaultRooms();
+            return;
+        }
+        ++m_fetchRooms500RetryCount;
         // 如果 home_id 错误导致 500 ("head of empty list")，清空 homeId 并重新通过 get_home_members 获取
-        qWarning() << "[IntercomModule] Fetch rooms got 500 with homeId:" << m_config.homeId << ", clearing homeId to re-query home members...";
+        qWarning() << "[IntercomModule] Fetch rooms got 500 with homeId:" << m_config.homeId << ", clearing homeId to re-query home members (attempt" << m_fetchRooms500RetryCount << ")...";
         m_config.homeId.clear();
         fetchRooms();
         return;
@@ -2615,6 +2670,8 @@ void IntercomModule::handleFetchRoomsReply()
         return;
     }
 
+    m_fetchRooms500RetryCount = 0;
+    m_oauth401RetryCount = 0;
     const QByteArray payload = reply->readAll();
     qInfo() << "[IntercomModule::handleFetchRoomsReply] payload length:" << payload.length();
     parseRoomsFromJson(payload);
@@ -2925,7 +2982,6 @@ void IntercomModule::handleXiaoaiDialogueReply()
 
     const QByteArray payload = reply->readAll();
     qInfo() << "[IntercomModule] XiaoAi dialogue reply length:" << payload.length();
-    qInfo().noquote() << "[XiaoAiDump]" << payload;
 
     QJsonDocument doc = QJsonDocument::fromJson(payload);
     if (!doc.isObject()) {
@@ -3280,7 +3336,6 @@ void IntercomModule::startVoipSession(bool directIntercom, const QString &target
         initVoipRuntime();
     }
 
-    notifyMiLinkEnable(uid);
     syncBackendExtraTokens();
 
     if (m_voipBackend) {
@@ -3391,6 +3446,12 @@ bool IntercomModule::ensureVoipBackend(const QString &preferredBackend)
         connect(m_voipBackend, &IVoipBackend::stateChanged, this, &IntercomModule::onVoipStateChanged);
         connect(m_voipBackend, &IVoipBackend::durationChanged, this, &IntercomModule::onVoipDuration);
         connect(m_voipBackend, &IVoipBackend::audioRouteChanged, this, &IntercomModule::onVoipAudioRoute);
+        connect(m_voipBackend, &IVoipBackend::errorOccurred, this, [this](const QString &errMsg) {
+            qWarning() << "[IntercomModule] VoIP backend error:" << errMsg;
+            if (globalState() && !errMsg.isEmpty()) {
+                globalState()->setIntercomStatus(errMsg);
+            }
+        });
         if (auto *embedded = qobject_cast<EmbeddedVoipBackend *>(m_voipBackend)) {
             connect(embedded, &EmbeddedVoipBackend::micoapiAuthInvalid, this, [this]() {
                 qWarning() << "[IntercomModule] Received micoapiAuthInvalid from backend (ret=5000/5003)!";

@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
@@ -42,6 +43,8 @@ VideoItem::VideoItem(QQuickItem *parent)
 {
     qInfo() << "[VideoItem::VideoItem] Instance created!";
     setFlag(ItemHasContents, true);
+    // 挂入可见窗口前先不启动解码，避免窗口隐藏或 DPR 未就绪时白拉流
+    m_player->setAutoPlay(false);
     m_resizeRestartTimer.setSingleShot(true);
     m_resizeRestartTimer.setInterval(250);
     m_sharedFrameTimer.setInterval(100);
@@ -52,12 +55,18 @@ VideoItem::VideoItem(QQuickItem *parent)
     connect(m_player, &VideoPlayer::activeDecoderChanged,
             this, &VideoItem::activeDecoderChanged);
     connect(&m_resizeRestartTimer, &QTimer::timeout, this, [this]() {
-        if (m_player->autoPlay() && !m_player->source().isEmpty()) {
+        if (m_desiredAutoPlay && isPlaybackAllowedByWindow() && !m_player->source().isEmpty()) {
             play();
         }
     });
     connect(&m_sharedFrameTimer, &QTimer::timeout,
             this, &VideoItem::refreshSharedFrame);
+    if (qApp) {
+        connect(qApp, &QGuiApplication::applicationStateChanged,
+                this, [this](Qt::ApplicationState) {
+                    syncPlaybackState();
+                });
+    }
 }
 
 VideoItem::~VideoItem()
@@ -72,12 +81,13 @@ QUrl VideoItem::source() const
 
 void VideoItem::setSource(const QUrl &source)
 {
-    qInfo() << "[VideoItem::setSource] New source:" << source.toDisplayString()
-            << "current player source:" << m_player->source().toDisplayString();
+    qInfo() << "[VideoItem::setSource] New source:" << source.toDisplayString(QUrl::RemovePassword)
+            << "current player source:" << m_player->source().toDisplayString(QUrl::RemovePassword);
     if (m_player->source() == source) {
         return;
     }
 
+    m_player->setTargetSize(targetFrameSize());
     m_player->setSource(source);
     if (!m_useSharedFrame) {
         // 切流时先丢掉本地缓存帧，避免快速连切时短暂显示错路画面。
@@ -123,16 +133,18 @@ void VideoItem::setDecoder(const QString &decoder)
 
 bool VideoItem::autoPlay() const
 {
-    return m_player->autoPlay();
+    return m_desiredAutoPlay;
 }
 
 void VideoItem::setAutoPlay(bool autoPlay)
 {
     qInfo() << "[VideoItem::setAutoPlay]" << autoPlay;
-    if (m_player->autoPlay() == autoPlay) {
+    if (m_desiredAutoPlay == autoPlay) {
+        syncPlaybackState();
         return;
     }
-    m_player->setAutoPlay(autoPlay);
+    m_desiredAutoPlay = autoPlay;
+    syncPlaybackState();
     emit autoPlayChanged();
 }
 
@@ -198,12 +210,7 @@ void VideoItem::setUseSharedFrame(bool useSharedFrame)
         return;
     }
     m_useSharedFrame = useSharedFrame;
-    if (m_useSharedFrame) {
-        m_sharedFrameTimer.start();
-        refreshSharedFrame();
-    } else {
-        m_sharedFrameTimer.stop();
-    }
+    syncPlaybackState();
     emit useSharedFrameChanged();
 }
 
@@ -256,11 +263,35 @@ QSGNode *VideoItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 void VideoItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
+    const QSize nextSize = targetFrameSize();
+    if (nextSize != m_lastTargetFrameSize) {
+        m_lastTargetFrameSize = nextSize;
+        m_player->setTargetSize(nextSize);
+    }
+}
+
+void VideoItem::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuickItem::itemChange(change, value);
+    if (change == ItemSceneChange) {
+        attachWindowSignals();
+        syncPlaybackState();
+    }
+    if (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged) {
+        const QSize nextSize = targetFrameSize();
+        if (nextSize != m_lastTargetFrameSize) {
+            m_lastTargetFrameSize = nextSize;
+            m_player->setTargetSize(nextSize);
+        }
+    }
 }
 
 void VideoItem::play()
 {
     m_resizeRestartTimer.stop();
+    if (!isPlaybackAllowedByWindow()) {
+        return;
+    }
     if (m_useSharedFrame) {
         refreshSharedFrame();
         return;
@@ -293,10 +324,9 @@ void VideoItem::handleFrameReady(const QImage &image)
     m_image = image;
     m_imageDirty = true;
     if (m_publishFrames && !m_sharedFrameKey.isEmpty()) {
-        static qint64 lastSharedInsertMs = 0;
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-        if (nowMs - lastSharedInsertMs >= 500) { // 缩略图共享帧降频至 2fps，彻底消除每帧高频全局锁竞争
-            lastSharedInsertMs = nowMs;
+        if (nowMs - m_lastSharedInsertMs >= 500) { // 缩略图共享帧降频至 2fps，彻底消除每帧高频全局锁竞争
+            m_lastSharedInsertMs = nowMs;
             QMutexLocker locker(&sharedFramesMutex());
             sharedFrames().insert(m_sharedFrameKey, m_image);
         }
@@ -323,6 +353,87 @@ void VideoItem::refreshSharedFrame()
     }
 }
 
+bool VideoItem::isPlaybackAllowedByWindow() const
+{
+    if (qApp) {
+        const Qt::ApplicationState appState = QGuiApplication::applicationState();
+        if (appState == Qt::ApplicationHidden || appState == Qt::ApplicationSuspended) {
+            return false;
+        }
+    }
+
+    QQuickWindow *win = window();
+    if (!win || !win->isVisible()) {
+        return false;
+    }
+    if (win->windowStates().testFlag(Qt::WindowMinimized) || win->visibility() == QWindow::Minimized) {
+        return false;
+    }
+    return true;
+}
+
+void VideoItem::attachWindowSignals()
+{
+    QQuickWindow *win = window();
+    if (m_connectedWindow == win) {
+        return;
+    }
+    if (m_connectedWindow) {
+        disconnect(m_connectedWindow, nullptr, this, nullptr);
+    }
+    m_connectedWindow = win;
+    if (m_connectedWindow) {
+        connect(m_connectedWindow, &QWindow::visibleChanged, this, [this](bool) {
+            syncPlaybackState();
+        });
+        connect(m_connectedWindow, &QWindow::windowStateChanged, this, [this](Qt::WindowState) {
+            syncPlaybackState();
+        });
+        connect(m_connectedWindow, &QWindow::visibilityChanged, this, [this](QWindow::Visibility) {
+            syncPlaybackState();
+        });
+    }
+}
+
+void VideoItem::syncPlaybackState()
+{
+    const bool allowed = isPlaybackAllowedByWindow();
+
+    if (m_useSharedFrame) {
+        if (m_player->autoPlay()) {
+            m_player->setAutoPlay(false);
+        }
+        if (allowed) {
+            if (!m_sharedFrameTimer.isActive()) {
+                m_sharedFrameTimer.start();
+            }
+            refreshSharedFrame();
+        } else {
+            m_sharedFrameTimer.stop();
+        }
+        return;
+    }
+
+    m_sharedFrameTimer.stop();
+
+    const bool effectiveAutoPlay = m_desiredAutoPlay && allowed;
+    if (m_player->autoPlay() == effectiveAutoPlay) {
+        return;
+    }
+
+    if (effectiveAutoPlay) {
+        m_lastTargetFrameSize = targetFrameSize();
+        m_player->setTargetSize(m_lastTargetFrameSize);
+        qInfo() << "[VideoItem] Resuming playback (window visible), source:"
+                << m_player->source().toDisplayString(QUrl::RemovePassword);
+    } else if (!m_player->source().isEmpty()) {
+        qInfo() << "[VideoItem] Pausing playback (window hidden/background), source:"
+                << m_player->source().toDisplayString(QUrl::RemovePassword);
+    }
+
+    m_player->setAutoPlay(effectiveAutoPlay);
+}
+
 QSize VideoItem::targetFrameSize() const
 {
     const qreal devicePixelRatio = window() ? qMax<qreal>(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
@@ -331,5 +442,9 @@ QSize VideoItem::targetFrameSize() const
     if (width > 1 && height > 1) {
         return QSize(width, height);
     }
+#if defined(HOME_GUI_CROSS_COMPILE)
     return QSize(640, 360);
+#else
+    return QSize(1280, 720);
+#endif
 }

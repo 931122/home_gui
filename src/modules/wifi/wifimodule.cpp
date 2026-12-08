@@ -22,6 +22,8 @@ QString firstLine(const QString &value)
 QString quotedWpaValue(const QString &value)
 {
     QString escaped = value;
+    escaped.remove(QLatin1Char('\r'));
+    escaped.remove(QLatin1Char('\n'));
     escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
     escaped.replace(QLatin1Char('"'), QStringLiteral("\\\""));
     return QStringLiteral("\"%1\"").arg(escaped);
@@ -593,7 +595,7 @@ bool WifiWorker::removeNetwork(const QString &networkId) const
 void WifiWorker::requestDhcpLease()
 {
 #if !defined(Q_OS_IOS)
-    if (m_wifiInterface.isEmpty() || m_isRequestingDhcp) {
+    if (m_wifiInterface.isEmpty() || m_isRequestingDhcp || m_dhcpRetryCount >= 5) {
         return;
     }
 
@@ -604,20 +606,38 @@ void WifiWorker::requestDhcpLease()
 
     m_isRequestingDhcp = true;
     QProcess *process = new QProcess(this);
-    // -n: 立即失败不等待；-q: 获取到 IP 后退出。
-    process->start(udhcpc, QStringList() << QStringLiteral("-n") << QStringLiteral("-q")
-                                         << QStringLiteral("-i") << m_wifiInterface);
-    
+    QTimer *timeoutTimer = new QTimer(process);
+    timeoutTimer->setSingleShot(true);
+    timeoutTimer->setInterval(15000);
+    connect(timeoutTimer, &QTimer::timeout, process, [process]() {
+        if (process->state() != QProcess::NotRunning) {
+            process->kill();
+        }
+    });
+
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            m_isRequestingDhcp = false;
+            ++m_dhcpRetryCount;
+            process->deleteLater();
+        }
+    });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process](int exitCode, QProcess::ExitStatus exitStatus) {
         m_isRequestingDhcp = false;
         if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+            m_dhcpRetryCount = 0;
             refreshState();
         } else {
-            m_dhcpRetryCount++;
+            ++m_dhcpRetryCount;
         }
         process->deleteLater();
     });
+
+    timeoutTimer->start();
+    // -n: 立即失败不等待；-q: 获取到 IP 后退出。
+    process->start(udhcpc, QStringList() << QStringLiteral("-n") << QStringLiteral("-q")
+                                         << QStringLiteral("-i") << m_wifiInterface);
 #endif
 }
 
@@ -723,9 +743,15 @@ WifiModule::WifiModule(GlobalState *globalState, QObject *parent)
 
 WifiModule::~WifiModule()
 {
-    stop();
-    m_workerThread.quit();
-    m_workerThread.wait();
+    if (m_workerThread.isRunning()) {
+        if (QThread::currentThread() != &m_workerThread) {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::BlockingQueuedConnection);
+        } else {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::DirectConnection);
+        }
+        m_workerThread.quit();
+        m_workerThread.wait();
+    }
 }
 
 QString WifiModule::name() const

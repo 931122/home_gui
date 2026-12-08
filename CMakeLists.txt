@@ -285,6 +285,46 @@ elseif(IOS)
         "-framework VideoToolbox"
         resolv
     )
+elseif(APPLE)
+    set_source_files_properties(src/core/platform_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_sources(home_gui PRIVATE
+        src/core/platform_mac.mm
+        src/core/widgetbridge.cpp
+    )
+    if(FFMPEG_FOUND)
+        target_link_libraries(home_gui PRIVATE PkgConfig::FFMPEG)
+    endif()
+    target_link_libraries(home_gui PRIVATE
+        "-framework Cocoa"
+        "-framework AVFoundation"
+    )
+    set_target_properties(home_gui PROPERTIES
+        MACOSX_BUNDLE TRUE
+        OUTPUT_NAME "HomeGui"
+        MACOSX_BUNDLE_EXECUTABLE_NAME "HomeGui"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.homegui.desktop"
+        MACOSX_BUNDLE_BUNDLE_NAME "HomeGui"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
+    )
+
+    set(MACOS_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/macos/AppIcon.icns")
+    set_source_files_properties(${MACOS_APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(home_gui PRIVATE ${MACOS_APP_ICON})
+
+    option(HOME_GUI_MACOS_BUNDLE_CONFIG "Embed local config.yaml into macOS app bundle" OFF)
+    if(HOME_GUI_MACOS_BUNDLE_CONFIG AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config.yaml")
+        set(MACOS_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/config.yaml")
+        set_source_files_properties(${MACOS_CONFIG_FILE} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+        target_sources(home_gui PRIVATE ${MACOS_CONFIG_FILE})
+    endif()
+
+    add_custom_command(TARGET home_gui POST_BUILD
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/macos/widget/build_widget.sh" "$<TARGET_BUNDLE_DIR:home_gui>"
+        COMMENT "Building and embedding macOS WidgetKit extension"
+    )
 else()
     if(FFMPEG_FOUND)
         target_link_libraries(home_gui PRIVATE PkgConfig::FFMPEG)

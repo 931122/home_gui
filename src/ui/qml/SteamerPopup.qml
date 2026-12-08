@@ -36,9 +36,10 @@ Popup {
     readonly property bool isPortrait: Overlay.overlay ? (Overlay.overlay.width < Overlay.overlay.height) : (parent ? (parent.width < parent.height) : (width < height))
 
     parent: Overlay.overlay
-    anchors.centerIn: Overlay.overlay
     width: Math.min((parent ? parent.width : 800) * 0.96, root.dp(root.isPortrait ? 470 : 780))
     height: Math.min((parent ? parent.height : 480) * 0.95, root.dp(root.isPortrait ? 760 : 460))
+    x: Math.round(((parent ? parent.width : 800) - width) / 2)
+    y: Math.round(((parent ? parent.height : 480) - height) / 2) + Math.round(root.dragOffsetY)
     modal: true
     focus: true
     clip: true
@@ -575,6 +576,7 @@ Popup {
 
                 // 插座电源独立胶囊开关
                 Rectangle {
+                    id: socketPill
                     readonly property bool isOn: typeof appController !== "undefined" && appController && appController.steamerSocketState
                     Layout.preferredHeight: root.dp(28)
                     implicitWidth: socketRow.implicitWidth + root.dp(18)
@@ -582,18 +584,18 @@ Popup {
                     gradient: Gradient {
                         GradientStop {
                             position: 0.0
-                            color: parent.isOn
+                            color: socketPill.isOn
                                    ? (socketArea.pressed ? Qt.rgba(0.20, 0.70, 0.40, 0.95) : Qt.rgba(0.15, 0.60, 0.32, 0.85))
                                    : (socketArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.16) : Qt.rgba(1.0, 1.0, 1.0, 0.08))
                         }
                         GradientStop {
                             position: 1.0
-                            color: parent.isOn
+                            color: socketPill.isOn
                                    ? (socketArea.pressed ? Qt.rgba(0.14, 0.52, 0.30, 0.90) : Qt.rgba(0.10, 0.44, 0.24, 0.80))
                                    : (socketArea.pressed ? Qt.rgba(1.0, 1.0, 1.0, 0.08) : Qt.rgba(1.0, 1.0, 1.0, 0.03))
                         }
                     }
-                    border.color: parent.isOn ? Qt.rgba(0.60, 0.95, 0.70, 0.80) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
+                    border.color: socketPill.isOn ? Qt.rgba(0.60, 0.95, 0.70, 0.80) : Qt.rgba(1.0, 1.0, 1.0, 0.15)
                     border.width: 1
                     scale: socketArea.pressed ? 0.94 : 1.0
                     clip: true
@@ -644,6 +646,7 @@ Popup {
                 spacing: root.dp(12)
 
                 Loader {
+                    active: !root.isPortrait
                     Layout.preferredWidth: root.dp(250)
                     Layout.fillHeight: true
                     sourceComponent: dashboardComp
@@ -668,6 +671,7 @@ Popup {
 
                         Loader {
                             id: lDishes
+                            active: !root.isPortrait
                             width: parent.width
                             sourceComponent: presetDishesGridComp
                             property int gridCols: 2
@@ -696,6 +700,7 @@ Popup {
                     // Card 1: 计时看板与时长控制
                     Loader {
                         id: portDashboardLoader
+                        active: root.isPortrait
                         Layout.fillWidth: true
                         Layout.preferredHeight: item ? item.implicitHeight : (appController.steamerRunning ? root.dp(210) : root.dp(270))
                         sourceComponent: dashboardComp
@@ -717,6 +722,7 @@ Popup {
                             anchors.margins: root.dp(12)
 
                             Loader {
+                                active: root.isPortrait
                                 Layout.fillWidth: true
                                 sourceComponent: presetDishesGridComp
                                 property int gridCols: 2

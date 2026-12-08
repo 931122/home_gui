@@ -28,7 +28,6 @@ GlassPopup {
         currentDeviceModel = deviceModel || ""
         currentDeviceName = deviceName || ""
         open()
-        refresh()
     }
 
     function refresh() {

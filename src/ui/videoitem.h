@@ -2,11 +2,14 @@
 #define VIDEOITEM_H
 
 #include <QImage>
+#include <QPointer>
 #include <QQuickItem>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 #include <QTimer>
 #include <QUrl>
+
+class QQuickWindow;
 
 class VideoItem : public QQuickItem
 {
@@ -71,6 +74,7 @@ public slots:
 
 protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updatePaintNodeData) override;
 
 private slots:
@@ -79,14 +83,20 @@ private slots:
 
 private:
     QSize targetFrameSize() const;
+    bool isPlaybackAllowedByWindow() const;
+    void attachWindowSignals();
+    void syncPlaybackState();
 
     QImage m_image;
     bool m_imageDirty = false;
     class VideoPlayer *m_player;
+    QPointer<QQuickWindow> m_connectedWindow;
     QTimer m_resizeRestartTimer;
     QTimer m_sharedFrameTimer;
     QSize m_lastTargetFrameSize;
     QString m_sharedFrameKey;
+    qint64 m_lastSharedInsertMs = 0;
+    bool m_desiredAutoPlay = true;
     bool m_publishFrames = false;
     bool m_useSharedFrame = false;
 };

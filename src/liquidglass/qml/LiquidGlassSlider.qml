@@ -153,9 +153,17 @@ Item {
         id: trackTextureSource
         sourceItem: trackContent
         hideSource: true
-        live: true
+        live: sliderRoot.visible && (sliderRoot.isDragging || springResetAnim.running)
         smooth: true
         recursive: false
+    }
+
+    Connections {
+        target: sliderRoot
+        function onVisibleChanged() { if (sliderRoot.visible) trackTextureSource.scheduleUpdate() }
+        function onWidthChanged() { if (sliderRoot.visible) trackTextureSource.scheduleUpdate() }
+        function onHeightChanged() { if (sliderRoot.visible) trackTextureSource.scheduleUpdate() }
+        function onIsAlertChanged() { if (sliderRoot.visible) trackTextureSource.scheduleUpdate() }
     }
 
     // ============================================================
@@ -239,14 +247,14 @@ Item {
         property real startX: 0
         property real startProgress: 0
 
-        onPressed: {
+        onPressed: function(mouse) {
             startX = mouse.x
             startProgress = sliderRoot.progress
             springResetAnim.stop()
             sliderRoot.isDragging = true
         }
 
-        onPositionChanged: {
+        onPositionChanged: function(mouse) {
             if (!sliderRoot.isDragging) return
             var dx = mouse.x - startX
             var travelDist = Math.max(1, sliderRoot.width - sliderRoot.height)

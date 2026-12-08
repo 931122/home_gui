@@ -46,8 +46,17 @@ QJsonValue yamlNodeToJsonValue(const fkyaml::node &node)
     if (node.is_mapping()) {
         QJsonObject obj;
         for (auto it = node.begin(); it != node.end(); ++it) {
-            const std::string key = it.key().get_value<std::string>();
-            obj.insert(QString::fromStdString(key), yamlNodeToJsonValue(it.value()));
+            QString keyStr;
+            if (it.key().is_string()) {
+                keyStr = QString::fromStdString(it.key().get_value<std::string>());
+            } else if (it.key().is_integer()) {
+                keyStr = QString::number(it.key().get_value<int64_t>());
+            } else if (it.key().is_boolean()) {
+                keyStr = it.key().get_value<bool>() ? QStringLiteral("true") : QStringLiteral("false");
+            } else {
+                continue;
+            }
+            obj.insert(keyStr, yamlNodeToJsonValue(it.value()));
         }
         return obj;
     }
@@ -87,6 +96,7 @@ bool writeYamlAtomically(const QString &path, const std::string &yaml, QString &
         errorMessage = QObject::tr("Failed to commit config file: %1").arg(path);
         return false;
     }
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
     return true;
 }
 
@@ -235,8 +245,10 @@ bool ConfigManager::switchConfigFile(const QString &newPath)
         return true;
     }
 
-    const QFileInfo oldInfo(m_configPath);
-    if (!m_configPath.isEmpty() && m_watcher->files().contains(oldInfo.absoluteFilePath())) {
+    const QString previousPath = m_configPath;
+    const bool previousLoaded = m_isLoaded;
+    const QFileInfo oldInfo(previousPath);
+    if (!previousPath.isEmpty() && m_watcher->files().contains(oldInfo.absoluteFilePath())) {
         m_watcher->removePath(oldInfo.absoluteFilePath());
     }
 
@@ -246,6 +258,12 @@ bool ConfigManager::switchConfigFile(const QString &newPath)
         QSettings settings(QStringLiteral("home_gui"), QStringLiteral("home_gui"));
         settings.setValue(QStringLiteral("customConfigPath"), m_configPath);
         settings.remove(QStringLiteral("configExplicitlyCleared"));
+    } else {
+        m_configPath = previousPath;
+        m_isLoaded = previousLoaded;
+        if (!m_configPath.isEmpty()) {
+            ensureWatch();
+        }
     }
     return success;
 }
@@ -270,6 +288,10 @@ void ConfigManager::resetConfig()
 
 bool ConfigManager::updateCameraOnvifProfile(int cameraIndex, const QString &profile)
 {
+    if (ensureWritableConfigPath().isEmpty()) {
+        return false;
+    }
+
     QFile file(m_configPath);
     if (!file.open(QIODevice::ReadOnly)) {
         emit configLoadFailed(tr("Failed to open config file: %1").arg(m_configPath));
@@ -304,16 +326,16 @@ bool ConfigManager::updateCameraOnvifProfile(int cameraIndex, const QString &pro
     const std::string yamlStr = ss.str();
 
     QString writeError;
-    m_ignoreNextFileChange = true;
+    ++m_selfWriteIgnoreDepth;
     if (!writeYamlAtomically(m_configPath, yamlStr, writeError)) {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         emit configLoadFailed(writeError);
         return false;
     }
 
     const bool loaded = load();
     QTimer::singleShot(1000, this, [this]() {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         ensureWatch();
     });
     return loaded;
@@ -321,6 +343,10 @@ bool ConfigManager::updateCameraOnvifProfile(int cameraIndex, const QString &pro
 
 bool ConfigManager::updateScreenPowerSettings(int idleTimeoutSeconds, const QString &panelConfig)
 {
+    if (ensureWritableConfigPath().isEmpty()) {
+        return false;
+    }
+
     QFile file(m_configPath);
     if (!file.open(QIODevice::ReadOnly)) {
         emit configLoadFailed(tr("Failed to open config file: %1").arg(m_configPath));
@@ -347,27 +373,32 @@ bool ConfigManager::updateScreenPowerSettings(int idleTimeoutSeconds, const QStr
         root["screenPower"] = fkyaml::node::mapping();
     }
 
-    root["screenPower"]["idleTimeoutSeconds"] = qMax(0, idleTimeoutSeconds);
-    root["screenPower"]["panelConfig"] = panelConfig.trimmed().toLower().toStdString();
+    const int normalizedIdle = qMax(0, idleTimeoutSeconds);
+    const QString normalizedPanel = panelConfig.trimmed().toLower();
+    root["screenPower"]["idleTimeoutSeconds"] = normalizedIdle;
+    root["screenPower"]["panelConfig"] = normalizedPanel.toStdString();
 
     std::stringstream ss;
     ss << root;
     const std::string yamlStr = ss.str();
 
     QString writeError;
-    m_ignoreNextFileChange = true;
+    ++m_selfWriteIgnoreDepth;
     if (!writeYamlAtomically(m_configPath, yamlStr, writeError)) {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         emit configLoadFailed(writeError);
         return false;
     }
 
-    const bool loaded = load();
+    // 仅更新内存中的屏幕电源配置，避免触发全量模块重启（中断 RTSP/HA/小智）
+    m_config.screenPower.idleTimeoutSeconds = normalizedIdle;
+    m_config.screenPower.panelConfig = normalizedPanel;
+    ensureWatch();
     QTimer::singleShot(1000, this, [this]() {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         ensureWatch();
     });
-    return loaded;
+    return true;
 }
 
 QString ConfigManager::ensureWritableConfigPath()
@@ -490,16 +521,16 @@ bool ConfigManager::updateIntercomConfig(bool enabled, const QString &userId, co
     const std::string yamlStr = ss.str();
 
     QString writeError;
-    m_ignoreNextFileChange = true;
+    ++m_selfWriteIgnoreDepth;
     if (!writeYamlAtomically(m_configPath, yamlStr, writeError)) {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         emit configLoadFailed(writeError);
         return false;
     }
 
     const bool loaded = load();
     QTimer::singleShot(1000, this, [this]() {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         ensureWatch();
     });
     return loaded;
@@ -541,19 +572,21 @@ bool ConfigManager::updateIntercomBackend(const QString &backend)
     const std::string yamlStr = ss.str();
 
     QString writeError;
-    m_ignoreNextFileChange = true;
+    ++m_selfWriteIgnoreDepth;
     if (!writeYamlAtomically(m_configPath, yamlStr, writeError)) {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         emit configLoadFailed(writeError);
         return false;
     }
 
-    const bool loaded = load();
+    // 仅更新内存中的 intercom.backend，由调用方切换后端，避免重启全部模块
+    m_config.intercom.backend = normalized;
+    ensureWatch();
     QTimer::singleShot(1000, this, [this]() {
-        m_ignoreNextFileChange = false;
+        m_selfWriteIgnoreDepth = qMax(0, m_selfWriteIgnoreDepth - 1);
         ensureWatch();
     });
-    return loaded;
+    return true;
 }
 
 PlatformConfig ConfigManager::loadBootPlatformConfig(const QString &configPath)
@@ -714,7 +747,7 @@ void ConfigManager::ensureConfigFile(const QString &writableConfigPath, const QS
 
 void ConfigManager::reloadFromDisk()
 {
-    if (m_ignoreNextFileChange) {
+    if (m_selfWriteIgnoreDepth > 0) {
         ensureWatch();
         return;
     }
@@ -736,15 +769,18 @@ bool ConfigManager::parseConfig(const QByteArray &payload, AppConfig &nextConfig
         return false;
     }
 
-    const auto &platform = root.contains("platform") ? root["platform"] : fkyaml::node::mapping();
-    const auto &ui = root.contains("ui") ? root["ui"] : fkyaml::node::mapping();
-    const auto &video = root.contains("video") ? root["video"] : fkyaml::node::mapping();
-    const auto &cameras = root.contains("cameras") ? root["cameras"] : fkyaml::node::sequence();
-    const auto &homeAssistant = root.contains("homeAssistant") ? root["homeAssistant"] : fkyaml::node::mapping();
-    const auto &weather = root.contains("weather") ? root["weather"] : fkyaml::node::mapping();
-    const auto &wifi = root.contains("wifi") ? root["wifi"] : fkyaml::node::mapping();
-    const auto &screenPower = root.contains("screenPower") ? root["screenPower"] : fkyaml::node::mapping();
-    const auto &xiaozhi = root.contains("xiaozhi") ? root["xiaozhi"] : fkyaml::node::mapping();
+    static const fkyaml::node kEmptyMapping = fkyaml::node::mapping();
+    static const fkyaml::node kEmptySequence = fkyaml::node::sequence();
+
+    const fkyaml::node &platform = root.contains("platform") ? root["platform"] : kEmptyMapping;
+    const fkyaml::node &ui = root.contains("ui") ? root["ui"] : kEmptyMapping;
+    const fkyaml::node &video = root.contains("video") ? root["video"] : kEmptyMapping;
+    const fkyaml::node &cameras = root.contains("cameras") ? root["cameras"] : kEmptySequence;
+    const fkyaml::node &homeAssistant = root.contains("homeAssistant") ? root["homeAssistant"] : kEmptyMapping;
+    const fkyaml::node &weather = root.contains("weather") ? root["weather"] : kEmptyMapping;
+    const fkyaml::node &wifi = root.contains("wifi") ? root["wifi"] : kEmptyMapping;
+    const fkyaml::node &screenPower = root.contains("screenPower") ? root["screenPower"] : kEmptyMapping;
+    const fkyaml::node &xiaozhi = root.contains("xiaozhi") ? root["xiaozhi"] : kEmptyMapping;
 
     nextConfig.platform.chip = getYamlString(platform, "chip", QStringLiteral("RK3568"));
     nextConfig.platform.width = getYamlInt(platform, "width", 800);

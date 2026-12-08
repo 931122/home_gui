@@ -1897,10 +1897,6 @@
         <translation>账号密码登录 (若无需图形验证):</translation>
     </message>
     <message>
-        <source>小米账号一键登录:</source>
-        <translation type="vanished">小米账号一键登录:</translation>
-    </message>
-    <message>
         <location filename="../src/ui/qml/SettingsPopup.qml" line="763" />
         <source>手机号 / 小米ID / 邮箱</source>
         <translation>手机号 / 小米ID / 邮箱</translation>

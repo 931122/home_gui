@@ -178,23 +178,24 @@ Item {
         NumberAnimation { duration: 180; easing.type: Easing.OutQuad }
     }
 
-    // 前景内容捕获（图标、文字通过水滴透镜折射与色散呈现）
+    // 前景内容捕获（仅在按压触发流体折射形变期间启用离屏捕获，静止时零 FBO 直出渲染）
     property Item foregroundSource: null
     readonly property bool _hasForegroundContent: root.fluidTouchRefraction && ((foregroundSource !== null) || (contentContainer.children.length > 0))
+    readonly property bool _activeFluidCapture: root._hasForegroundContent && root._fluidPressState > 0.001 && !root.accessibleFallback
     readonly property Item _effectiveForegroundItem: foregroundSource ? foregroundSource : (contentContainer.children.length > 0 ? contentContainer : null)
 
     // 内容容器（默认插槽：放入 LiquidGlassSurface 内的子组件）
     Item {
         id: contentContainer
         anchors.fill: parent
-        z: root._hasForegroundContent ? 0 : 2
+        z: root._activeFluidCapture ? 0 : 2
     }
 
     ShaderEffectSource {
         id: contentCapture
-        sourceItem: root._effectiveForegroundItem ? root._effectiveForegroundItem : defaultBackdropItem
-        hideSource: root._hasForegroundContent && !root.accessibleFallback
-        live: root._hasForegroundContent && root.visible && !root.accessibleFallback
+        sourceItem: root._activeFluidCapture && root._effectiveForegroundItem ? root._effectiveForegroundItem : defaultBackdropItem
+        hideSource: root._activeFluidCapture
+        live: root._activeFluidCapture && root.visible
         smooth: true
         recursive: false
         anchors.fill: parent
@@ -299,6 +300,28 @@ Item {
         }
     }
 
+    readonly property bool _backdropIsAnimated: root._effectiveBackgroundSource
+                                                ? (root._effectiveBackgroundSource.enableAuroraMotion === undefined
+                                                   ? true
+                                                   : Boolean(root._effectiveBackgroundSource.enableAuroraMotion))
+                                                : false
+
+    on_CapturedRectChanged: {
+        if (!bgCapture.live && root.visible && !root.accessibleFallback && root._effectiveBackgroundSource) {
+            bgCapture.scheduleUpdate()
+        }
+    }
+    onVisibleChanged: {
+        if (root.visible && !bgCapture.live && !root.accessibleFallback && root._effectiveBackgroundSource) {
+            bgCapture.scheduleUpdate()
+        }
+    }
+    Component.onCompleted: {
+        if (root.visible && !bgCapture.live && !root.accessibleFallback && root._effectiveBackgroundSource) {
+            bgCapture.scheduleUpdate()
+        }
+    }
+
     ShaderEffectSource {
         id: bgCapture
         sourceItem: root._effectiveBackgroundSource ? root._effectiveBackgroundSource : defaultBackdropItem
@@ -308,7 +331,7 @@ Item {
         smooth: true
         anchors.fill: parent
         recursive: false
-        live: root.enableDynamicBackground && !root.accessibleFallback && root.visible
+        live: root.enableDynamicBackground && root._backdropIsAnimated && !root.accessibleFallback && root.visible
         visible: false
     }
 
@@ -372,7 +395,7 @@ Item {
         property real secondaryActive: root.secondaryActive
         property real sminFactor: root.sminFactor
         property real pressBulge: root.pressBulge
-        property real hasContent: root._hasForegroundContent ? 1.0 : 0.0
+        property real hasContent: root._activeFluidCapture ? 1.0 : 0.0
         property real _pad0: 0.0
 
         vertexShader: "qrc:/qt/qml/HomeGui/LiquidGlass/shaders/liquid_glass_surface.vert.qsb"

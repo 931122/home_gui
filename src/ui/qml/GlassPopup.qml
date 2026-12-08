@@ -67,7 +67,8 @@ Popup {
             tintColor: Theme.colorPopupBg
             tintStrength: 0.30
             blurAmount: 0.88
-            accessibleFallback: typeof glassRuntime !== "undefined" ? glassRuntime.accessibilityFallback : false
+            accessibleFallback: (typeof glassRuntime !== "undefined" && glassRuntime.accessibilityFallback)
+                                || (typeof globalState !== "undefined" && globalState.reducedEffects)
         }
 
         Rectangle {

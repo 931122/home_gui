@@ -41,9 +41,6 @@ qreal imageLuminance(const QImage &image)
 GlassRuntime::GlassRuntime(QObject *parent)
     : QObject(parent)
 {
-    m_backdropTimer.setInterval(10000);
-    connect(&m_backdropTimer, &QTimer::timeout, this, &GlassRuntime::captureBackdrop);
-
     refreshAccessibilityState();
 #if defined(Q_OS_ANDROID)
     m_accessibilityTimer.setInterval(5000);
@@ -127,7 +124,6 @@ void GlassRuntime::setBackdropSource(QQuickItem *source)
     if (source) {
         connect(source, &QObject::destroyed, this, [this]() {
             if (m_backdropSource.isNull()) {
-                m_backdropTimer.stop();
                 emit backdropSourceChanged();
             }
         });
@@ -135,8 +131,6 @@ void GlassRuntime::setBackdropSource(QQuickItem *source)
     emit backdropSourceChanged();
     if (m_backdropSource) {
         QTimer::singleShot(500, this, &GlassRuntime::captureBackdrop);
-    } else {
-        m_backdropTimer.stop();
     }
 }
 

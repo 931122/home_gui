@@ -268,7 +268,12 @@ run_native_build() {
     echo "  platform  : native (${host_os})"
     echo "  build jobs: ${build_jobs}"
     echo "  build dir : ${build_dir}"
-    echo "  binary    : ${build_dir}/home_gui"
+    if [[ "${host_os}" == "macos" ]]; then
+        echo "  bundle    : ${build_dir}/HomeGui.app"
+        echo "  binary    : ${build_dir}/HomeGui.app/Contents/MacOS/HomeGui"
+    else
+        echo "  binary    : ${build_dir}/home_gui"
+    fi
 }
 
 run_buildroot_build() {

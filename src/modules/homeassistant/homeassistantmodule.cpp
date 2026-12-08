@@ -739,6 +739,7 @@ void HomeAssistantWorker::connectWebSocket()
     connect(m_webSocket, &QWebSocket::textMessageReceived,
             this, &HomeAssistantWorker::handleWebSocketMessage);
     connect(m_webSocket, &QWebSocket::disconnected, this, [this]() {
+        m_entityStates.clear();
         emit statusChanged(tr("HA websocket disconnected"));
         emit actionStatesChanged(buildActionStates());
         startReconnectTimer();
@@ -808,6 +809,10 @@ void HomeAssistantWorker::handleWebSocketMessage(const QString &message)
     }
 
     if (type == QStringLiteral("auth_invalid")) {
+        if (m_reconnectTimer) {
+            m_reconnectTimer->stop();
+        }
+        disconnectWebSocket();
         emit statusChanged(tr("HA websocket failed: %1").arg(object.value(QStringLiteral("message")).toString()));
         return;
     }
@@ -1954,9 +1959,15 @@ HomeAssistantModule::HomeAssistantModule(GlobalState *globalState, QObject *pare
 
 HomeAssistantModule::~HomeAssistantModule()
 {
-    stop();
-    m_workerThread.quit();
-    m_workerThread.wait();
+    if (m_workerThread.isRunning()) {
+        if (QThread::currentThread() != &m_workerThread) {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::BlockingQueuedConnection);
+        } else {
+            QMetaObject::invokeMethod(m_worker, "shutdown", Qt::DirectConnection);
+        }
+        m_workerThread.quit();
+        m_workerThread.wait();
+    }
 }
 
 QString HomeAssistantModule::name() const

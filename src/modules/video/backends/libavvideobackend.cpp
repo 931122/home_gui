@@ -59,29 +59,38 @@ void LibavDecodeThread::configure(const QUrl &source, const VideoConfig &config,
     m_source = source;
     m_config = config;
     m_targetSize = targetSize;
-    m_networkOnline = networkOnline;
-    m_stopRequested = !networkOnline;
+    m_targetWidth.store(targetSize.isValid() ? targetSize.width() : 0, std::memory_order_release);
+    m_targetHeight.store(targetSize.isValid() ? targetSize.height() : 0, std::memory_order_release);
+    m_networkOnline.store(networkOnline, std::memory_order_release);
+    m_stopRequested.store(!networkOnline, std::memory_order_release);
+}
+
+void LibavDecodeThread::setTargetSize(const QSize &targetSize)
+{
+    if (!targetSize.isValid() || targetSize.width() <= 0 || targetSize.height() <= 0) {
+        return;
+    }
+    m_targetWidth.store(targetSize.width(), std::memory_order_release);
+    m_targetHeight.store(targetSize.height(), std::memory_order_release);
 }
 
 void LibavDecodeThread::requestStop()
 {
-    QMutexLocker locker(&m_mutex);
-    m_stopRequested = true;
+    m_stopRequested.store(true, std::memory_order_release);
 }
 
 void LibavDecodeThread::setNetworkOnline(bool online)
 {
-    QMutexLocker locker(&m_mutex);
-    m_networkOnline = online;
+    m_networkOnline.store(online, std::memory_order_release);
     if (!online) {
-        m_stopRequested = true;
+        m_stopRequested.store(true, std::memory_order_release);
     }
 }
 
-bool LibavDecodeThread::stopRequested()
+bool LibavDecodeThread::stopRequested() const
 {
-    QMutexLocker locker(&m_mutex);
-    return m_stopRequested || !m_networkOnline;
+    return m_stopRequested.load(std::memory_order_acquire)
+        || !m_networkOnline.load(std::memory_order_acquire);
 }
 
 void LibavDecodeThread::run()
@@ -110,10 +119,10 @@ bool LibavDecodeThread::openStream(bool &retryable)
         source = m_source;
         config = m_config;
         targetSize = m_targetSize;
-        if (m_stopRequested) {
+        if (m_stopRequested.load(std::memory_order_acquire)) {
             return false;
         }
-        if (!m_networkOnline) {
+        if (!m_networkOnline.load(std::memory_order_acquire)) {
             emit statusTextChanged(tr("network offline"));
             return false;
         }
@@ -159,7 +168,11 @@ bool LibavDecodeThread::openStream(bool &retryable)
     const AVCodec *codec = nullptr;
     QElapsedTimer frameThrottleTimer;
     qint64 lastFrameEmitMs = -1000;
-    const qint64 minFrameEmitIntervalMs = 75; // 保留约 13~14fps，平衡流畅度与 CPU 负载。
+#if defined(HOME_GUI_CROSS_COMPILE)
+    const qint64 minFrameEmitIntervalMs = 75; // 嵌入式平台保留约 13~14fps，平衡流畅度与 CPU 负载
+#else
+    const qint64 minFrameEmitIntervalMs = 33; // 桌面/移动端支持最高 30fps，流畅呈现摄像头原生帧率
+#endif
 
     if (!formatContext) {
         emit errorTextChanged(tr("Allocate format context failed"));
@@ -170,7 +183,8 @@ bool LibavDecodeThread::openStream(bool &retryable)
 
     AVDictionary *options = nullptr;
     av_dict_set(&options, "rtsp_transport", "tcp", 0);
-    av_dict_set(&options, "stimeout", "5000000", 0);        // 5秒网络超时
+    av_dict_set(&options, "timeout", "5000000", 0);         // 5秒网络超时 (FFmpeg 5+)
+    av_dict_set(&options, "stimeout", "5000000", 0);        // 5秒网络超时 (FFmpeg 4 兼容)
     av_dict_set(&options, "probesize", "262144", 0);        // 256KB 探测（支持 2.5K/4K 高清 HEVC 关键帧）
     av_dict_set(&options, "analyzeduration", "1500000", 0);  // 1.5秒探测上限
     av_dict_set(&options, "fflags", "nobuffer", 0);         // 禁用队列缓冲
@@ -186,12 +200,12 @@ bool LibavDecodeThread::openStream(bool &retryable)
     QElapsedTimer streamConnectTimer;
     streamConnectTimer.start();
 
-    qInfo() << "[VideoDecoder] Connecting to stream:" << source.toDisplayString();
+    qInfo() << "[VideoDecoder] Connecting to stream:" << source.toDisplayString(QUrl::RemovePassword);
     const QByteArray sourceUtf8 = source.toString().toUtf8();
     int result = avformat_open_input(&formatContext, sourceUtf8.constData(), nullptr, &options);
     av_dict_free(&options);
     if (result < 0) {
-        qWarning() << "[VideoDecoder] Open stream failed:" << avErrorToString(result) << source.toDisplayString();
+        qWarning() << "[VideoDecoder] Open stream failed:" << avErrorToString(result) << source.toDisplayString(QUrl::RemovePassword);
         emit errorTextChanged(tr("Open stream failed: %1").arg(avErrorToString(result)));
         retryable = true;
         goto cleanup;
@@ -264,7 +278,9 @@ bool LibavDecodeThread::openStream(bool &retryable)
         } else {
             codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
             codecContext->thread_type = FF_THREAD_FRAME;
+#if defined(HOME_GUI_CROSS_COMPILE)
             codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
+#endif
         }
 
         result = avcodec_open2(codecContext, codec, nullptr);
@@ -309,12 +325,37 @@ bool LibavDecodeThread::openStream(bool &retryable)
     emit statusTextChanged(tr("buffering"));
     frameThrottleTimer.start();
 
+    {
+    auto switchToSoftwareDecoder = [&]() -> bool {
+        avcodec_free_context(&codecContext);
+        codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
+        isHardware = false;
+        if (!codec) {
+            return false;
+        }
+        codecContext = avcodec_alloc_context3(codec);
+        if (!codecContext) {
+            return false;
+        }
+        if (avcodec_parameters_to_context(codecContext, videoStream->codecpar) < 0) {
+            avcodec_free_context(&codecContext);
+            return false;
+        }
+        codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
+        codecContext->thread_type = FF_THREAD_FRAME;
+        codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
+        if (avcodec_open2(codecContext, codec, nullptr) < 0) {
+            avcodec_free_context(&codecContext);
+            return false;
+        }
+        emit decoderChanged(QStringLiteral("software"));
+        qInfo() << "[VideoDecoder] Fallback to Software Decoder successful:" << codec->name;
+        return true;
+    };
+
     while (true) {
-        {
-            QMutexLocker locker(&m_mutex);
-            if (m_stopRequested) {
-                break;
-            }
+        if (stopRequested()) {
+            break;
         }
 
         result = av_read_frame(formatContext, packet);
@@ -344,22 +385,12 @@ bool LibavDecodeThread::openStream(bool &retryable)
 
         if (isHardware && !presentedFrame && ++hwStallPacketCount >= 25) {
             qWarning() << "[VideoDecoder] Hardware decoder stalled (no frames decoded after 25 packets), falling back to CPU software decoder";
-            avcodec_free_context(&codecContext);
-            codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
-            isHardware = false;
-            if (codec) {
-                codecContext = avcodec_alloc_context3(codec);
-                if (codecContext && avcodec_parameters_to_context(codecContext, videoStream->codecpar) >= 0) {
-                    codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
-                    codecContext->thread_type = FF_THREAD_FRAME;
-                    codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
-                    if (avcodec_open2(codecContext, codec, nullptr) >= 0) {
-                        emit decoderChanged(QStringLiteral("software"));
-                        qInfo() << "[VideoDecoder] Fallback to Software Decoder successful:" << codec->name;
-                    }
-                }
-            }
             hwStallPacketCount = 0;
+            if (!switchToSoftwareDecoder()) {
+                emit errorTextChanged(tr("Software fallback decoder failed to open"));
+                retryable = true;
+                goto cleanup;
+            }
             continue;
         }
 
@@ -385,22 +416,13 @@ bool LibavDecodeThread::openStream(bool &retryable)
                 av_frame_unref(frame);
                 if (isHardware && hwOpaqueFrameCount >= 15) {
                     qWarning() << "[VideoDecoder] Hardware decoder only produces surface frames without memory buffer, falling back to CPU software decoder";
-                    avcodec_free_context(&codecContext);
-                    codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
-                    isHardware = false;
-                    if (codec) {
-                        codecContext = avcodec_alloc_context3(codec);
-                        if (codecContext && avcodec_parameters_to_context(codecContext, videoStream->codecpar) >= 0) {
-                            codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
-                            codecContext->thread_type = FF_THREAD_FRAME;
-                            codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
-                            if (avcodec_open2(codecContext, codec, nullptr) >= 0) {
-                                emit decoderChanged(QStringLiteral("software"));
-                                qInfo() << "[VideoDecoder] Fallback to Software Decoder successful:" << codec->name;
-                            }
-                        }
-                    }
                     hwOpaqueFrameCount = 0;
+                    if (!switchToSoftwareDecoder()) {
+                        emit errorTextChanged(tr("Software fallback decoder failed to open"));
+                        retryable = true;
+                        goto cleanup;
+                    }
+                    break;
                 }
                 continue;
             }
@@ -413,13 +435,30 @@ bool LibavDecodeThread::openStream(bool &retryable)
 
             int outputWidth = frame->width;
             int outputHeight = frame->height;
-            // 依据目标渲染区域进行动态等比降采样（默认上限 960x540，手机主屏卡片适配为 640x360）
-            // 手机屏上由 GPU (QSGTexture::Linear) 硬件插值放大，画质无损且可大幅削减 50% 以上 sws_scale 内存转换带宽
-            int maxTargetW = 960;
-            int maxTargetH = 540;
-            if (targetSize.isValid() && targetSize.width() > 0 && targetSize.height() > 0) {
-                maxTargetW = qBound(320, targetSize.width(), 960);
-                maxTargetH = qBound(180, targetSize.height(), 540);
+            // 按实际渲染区域物理像素动态缩放（支持全屏/小窗实时无缝切换，无需重连流）
+#if defined(HOME_GUI_CROSS_COMPILE)
+            const int platformMaxW = 960;
+            const int platformMaxH = 540;
+            const int swsFlags = SWS_FAST_BILINEAR;
+#elif defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+            const int platformMaxW = 1920;
+            const int platformMaxH = 1080;
+            const int swsFlags = SWS_FAST_BILINEAR;
+#else
+            const int platformMaxW = 2560;
+            const int platformMaxH = 1440;
+            const int swsFlags = SWS_BILINEAR;
+#endif
+            const int liveTargetW = m_targetWidth.load(std::memory_order_acquire);
+            const int liveTargetH = m_targetHeight.load(std::memory_order_acquire);
+            int maxTargetW = platformMaxW;
+            int maxTargetH = platformMaxH;
+            if (liveTargetW > 0 && liveTargetH > 0) {
+                maxTargetW = qBound(320, liveTargetW, platformMaxW);
+                maxTargetH = qBound(180, liveTargetH, platformMaxH);
+            } else if (targetSize.isValid() && targetSize.width() > 0 && targetSize.height() > 0) {
+                maxTargetW = qBound(320, targetSize.width(), platformMaxW);
+                maxTargetH = qBound(180, targetSize.height(), platformMaxH);
             }
             if (outputWidth > maxTargetW || outputHeight > maxTargetH) {
                 const double scale = qMin(static_cast<double>(maxTargetW) / outputWidth,
@@ -430,7 +469,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
             outputWidth = (outputWidth + 1) & ~1;
             outputHeight = (outputHeight + 1) & ~1;
 
-            // 使用 SWS_POINT 进行极速最近邻抽样（耗时仅为双线性的1/5），平滑滤波完全交由 GPU 硬件处理
+            // 使用双线性滤波替代最近邻(SWS_POINT)，彻底消除高分 HEVC 降采样时的锯齿与细节糊化
             scaleContext = sws_getCachedContext(scaleContext,
                                                 frame->width,
                                                 frame->height,
@@ -438,7 +477,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
                                                 outputWidth,
                                                 outputHeight,
                                                 AV_PIX_FMT_RGBA,
-                                                SWS_POINT,
+                                                swsFlags,
                                                 nullptr,
                                                 nullptr,
                                                 nullptr);
@@ -495,6 +534,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
             hwOpaqueFrameCount = 0;
             av_frame_unref(frame);
         }
+    }
     }
 
 cleanup:
@@ -574,4 +614,9 @@ void LibavVideoBackend::setNetworkOnline(bool online)
 {
     m_networkOnline = online;
     m_decodeThread.setNetworkOnline(online);
+}
+
+void LibavVideoBackend::setTargetSize(const QSize &targetSize)
+{
+    m_decodeThread.setTargetSize(targetSize);
 }

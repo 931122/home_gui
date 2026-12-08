@@ -31,6 +31,7 @@ Item {
     property real yOffset: 20
     opacity: 0.0
     visible: opacity > 0.01
+    transform: Translate { y: root.yOffset }
 
     Behavior on opacity {
         NumberAnimation { duration: typeof glassRuntime === "undefined" || glassRuntime.animationsEnabled ? 220 : 0; easing.type: Easing.OutQuad }

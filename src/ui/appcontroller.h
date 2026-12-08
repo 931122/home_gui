@@ -405,7 +405,7 @@ private:
     bool m_networkOnline = true;
     bool m_screenBlanked = false;
     bool m_wakeGestureActive = false;
-    qint64 m_wakeCooldownUntil = 0;
+    QElapsedTimer m_wakeCooldownTimer;
     QTimer m_steamerTimer;
     bool m_steamerRunning = false;
     int m_steamerRemainSeconds = 0;

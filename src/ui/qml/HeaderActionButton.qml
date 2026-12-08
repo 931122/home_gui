@@ -69,7 +69,7 @@ Item {
         distortionStrength: 0.035
         lensMagnification: 0.36
         highlightIntensity: 0.78
-        fluidTouchRefraction: false
+        fluidTouchRefraction: root.fluidTouchRefraction
         hovered: root.isHovered
         pressed: root.isPressed
         pointerPosition: Qt.point(clickArea.mouseX, clickArea.mouseY)

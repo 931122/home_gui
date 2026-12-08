@@ -118,17 +118,6 @@ AppController::AppController(ConfigManager *configManager,
             this, &AppController::screenIdleSecondsChanged);
     connect(m_screenPowerManager.get(), &ScreenPowerManager::humanPresenceChanged,
             this, &AppController::humanPresenceChanged);
-    connect(m_configManager, &ConfigManager::configReloaded, this, [this](const AppConfig &config) {
-        if (m_screenPowerManager) {
-            m_screenPowerManager->setEnabled(config.screenPower.enabled);
-            m_screenPowerManager->setIdleTimeoutSeconds(config.screenPower.idleTimeoutSeconds);
-            m_screenPowerManager->setPanelConfig(config.screenPower.panelConfig);
-        }
-        emit configFilePathChanged();
-        emit configLoadedChanged();
-        emit configStatusTextChanged();
-        refreshCandidateConfigFiles();
-    });
     connect(m_configManager, &ConfigManager::configLoadFailed, this, [this](const QString &) {
         emit configLoadedChanged();
         emit configStatusTextChanged();
@@ -143,6 +132,14 @@ AppController::AppController(ConfigManager *configManager,
             });
     connect(m_weatherService, &WeatherService::stateChanged,
             this, &AppController::weatherSummaryChanged);
+    connect(m_holidayService, &HolidayService::stateChanged,
+            this, [this]() {
+                const QString nextBadge = m_holidayService->currentBadge();
+                if (m_currentDateBadge != nextBadge) {
+                    m_currentDateBadge = nextBadge;
+                    emit currentTimeChanged();
+                }
+            });
     connect(m_globalState, &GlobalState::wifiAvailableChanged,
             this, &AppController::wifiStateChanged);
     connect(m_globalState, &GlobalState::intercomStateChanged,
@@ -387,21 +384,33 @@ void AppController::reportHumanPresence(bool detected)
 bool AppController::eventFilter(QObject *watched, QEvent *event)
 {
     Q_UNUSED(watched)
-    const bool isOff = (m_screenBlanked || (m_screenPowerManager && m_screenPowerManager->isScreenOff()));
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QEvent::Type type = event->type();
+    if (type != QEvent::MouseButtonPress
+        && type != QEvent::MouseButtonDblClick
+        && type != QEvent::TouchBegin
+        && type != QEvent::MouseMove
+        && type != QEvent::TouchUpdate
+        && type != QEvent::MouseButtonRelease
+        && type != QEvent::TouchEnd
+        && type != QEvent::TouchCancel) {
+        return false;
+    }
 
-    switch (event->type()) {
+    const bool isOff = (m_screenBlanked || (m_screenPowerManager && m_screenPowerManager->isScreenOff()));
+    const bool inCooldown = m_wakeCooldownTimer.isValid() && m_wakeCooldownTimer.elapsed() < 400;
+
+    switch (type) {
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonDblClick:
     case QEvent::TouchBegin: {
         if (isOff) {
             // 灭屏状态下触发轻触唤醒：激活手势序列锁并开启 400ms 防误触冷却窗口
             m_wakeGestureActive = true;
-            m_wakeCooldownUntil = now + 400;
+            m_wakeCooldownTimer.restart();
             requestWake(QStringLiteral("touch"));
             return true; // 拦截并吞噬当前按下事件
         }
-        if (m_wakeGestureActive || now < m_wakeCooldownUntil) {
+        if (m_wakeGestureActive || inCooldown) {
             return true; // 唤醒手势或冷却期内的任何意外按下，一律拦截
         }
         if (m_screenPowerManager) {
@@ -411,7 +420,7 @@ bool AppController::eventFilter(QObject *watched, QEvent *event)
     }
     case QEvent::MouseMove:
     case QEvent::TouchUpdate: {
-        if (m_wakeGestureActive || now < m_wakeCooldownUntil) {
+        if (m_wakeGestureActive || inCooldown) {
             return true; // 吞噬唤醒滑动
         }
         if (m_screenPowerManager && !isOff) {
@@ -426,7 +435,7 @@ bool AppController::eventFilter(QObject *watched, QEvent *event)
             m_wakeGestureActive = false; // 消费完当前唤醒手势序列，解除手势锁
             return true; // 彻底拦截并吞噬抬起事件，杜绝穿透到底层 UI！
         }
-        if (now < m_wakeCooldownUntil) {
+        if (inCooldown) {
             return true; // 处于冷却期内的抬起也拦截
         }
         if (isOff) {
@@ -577,6 +586,16 @@ bool AppController::screenBlanked() const
 void AppController::onConfigReloaded(const AppConfig &config)
 {
     // 配置热加载后，把界面展示相关状态全部重新整理一遍。
+    if (m_screenPowerManager) {
+        m_screenPowerManager->setEnabled(config.screenPower.enabled);
+        m_screenPowerManager->setIdleTimeoutSeconds(config.screenPower.idleTimeoutSeconds);
+        m_screenPowerManager->setPanelConfig(config.screenPower.panelConfig);
+    }
+    emit configFilePathChanged();
+    emit configLoadedChanged();
+    emit configStatusTextChanged();
+    refreshCandidateConfigFiles();
+
     if (m_videoBottomCardMode != config.ui.videoBottomCardMode) {
         m_videoBottomCardMode = config.ui.videoBottomCardMode;
         emit videoBottomCardModeChanged();
@@ -984,9 +1003,9 @@ void AppController::updateVideoConfig(const AppConfig &config)
             : activeVideoConfig.decoder.trimmed().toLower();
 
     qInfo() << "[AppController::updateVideoConfig] camera:" << activeVideoConfig.cameraName
-            << "config.url:" << activeVideoConfig.url
-            << "globalState.videoStreamUrl:" << m_globalState->videoStreamUrl()
-            << "nextSource:" << nextSource.toDisplayString()
+            << "config.url:" << QUrl(activeVideoConfig.url).toDisplayString(QUrl::RemovePassword)
+            << "globalState.videoStreamUrl:" << QUrl(m_globalState->videoStreamUrl()).toDisplayString(QUrl::RemovePassword)
+            << "nextSource:" << nextSource.toDisplayString(QUrl::RemovePassword)
             << "nextEnabled:" << nextEnabled
             << "decoder:" << nextDecoder;
 
@@ -1077,13 +1096,15 @@ void AppController::updateTimeText()
             .arg(currentWeekLabel(now.date().dayOfWeek()));
     const QString nextClockText = now.toString(QStringLiteral("HH:mm:ss"));
     m_holidayService->setCurrentDate(now.date());
+    const QString nextBadge = m_holidayService->currentBadge();
     if (m_currentDateText == nextDateText
-        && m_currentClockText == nextClockText) {
+        && m_currentClockText == nextClockText
+        && m_currentDateBadge == nextBadge) {
         return;
     }
     m_currentDateText = nextDateText;
     m_currentClockText = nextClockText;
-    m_currentDateBadge.clear();
+    m_currentDateBadge = nextBadge;
     emit currentTimeChanged();
 }
 
@@ -1441,7 +1462,8 @@ QString AppController::washerEntityId(const QString &domain, const QString &prop
         devId = QStringLiteral("washer");
     }
 
-    if (devId.startsWith(QStringLiteral("washer")) || !devId.contains(QRegularExpression(QStringLiteral(R"(^\d+$)")))) {
+    static const QRegularExpression digitsOnlyRegex(QStringLiteral(R"(^\d+$)"));
+    if (devId.startsWith(QStringLiteral("washer")) || !devId.contains(digitsOnlyRegex)) {
         return QStringLiteral("%1.%2_%3").arg(domain, devId, propertySuffix);
     }
     return QStringLiteral("%1.midea_%2_%3").arg(domain, devId, propertySuffix);

@@ -307,12 +307,12 @@ QByteArray AudioRecorder::stopRecording(qint64 *outDurationMs)
     m_buffer.setData(capturedPcm);
 
     // 计算采样峰值与 RMS 并输出日志
-    qint16 maxAmp = 0;
+    int maxAmp = 0;
     double sumSq = 0.0;
     const int numSamples = capturedPcm.size() / 2;
     const qint16 *samples = reinterpret_cast<const qint16 *>(capturedPcm.constData());
     for (int i = 0; i < numSamples; ++i) {
-        const qint16 s = std::abs(samples[i]);
+        const int s = std::abs(static_cast<int>(samples[i]));
         if (s > maxAmp) maxAmp = s;
         sumSq += static_cast<double>(s) * s;
     }
@@ -321,12 +321,6 @@ QByteArray AudioRecorder::stopRecording(qint64 *outDurationMs)
             << "durationMs=" << m_durationMs
             << "peakAmp=" << maxAmp
             << "rms=" << rms;
-
-    QFile debugFile(QStringLiteral("/sdcard/home_gui_last_speech.pcm"));
-    if (debugFile.open(QIODevice::WriteOnly)) {
-        debugFile.write(capturedPcm);
-        debugFile.close();
-    }
 #elif defined(Q_OS_IOS)
     m_buffer.close();
     const QByteArray iosPcm = AudioRecorderIos::stopRecording();

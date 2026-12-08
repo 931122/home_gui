@@ -149,6 +149,7 @@ QString normalizeTemp(const QString &raw)
 QNetworkRequest makeChinaWeatherRequest(const QUrl &url)
 {
     QNetworkRequest req(url);
+    req.setTransferTimeout(8000);
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   QStringLiteral("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"));
     req.setRawHeader("Referer", "https://m.weather.com.cn/");
@@ -157,8 +158,12 @@ QNetworkRequest makeChinaWeatherRequest(const QUrl &url)
 
 QJsonObject extractJsonObject(const QString &text, const QString &varName)
 {
-    const QRegularExpression re(QStringLiteral("\\b%1\\s*=\\s*\\{").arg(QRegularExpression::escape(varName)));
-    const QRegularExpressionMatch match = re.match(text);
+    static QHash<QString, QRegularExpression> regexCache;
+    auto it = regexCache.constFind(varName);
+    if (it == regexCache.constEnd()) {
+        it = regexCache.insert(varName, QRegularExpression(QStringLiteral("\\b%1\\s*=\\s*\\{").arg(QRegularExpression::escape(varName))));
+    }
+    const QRegularExpressionMatch match = it.value().match(text);
     if (!match.hasMatch()) {
         return QJsonObject();
     }
@@ -200,7 +205,7 @@ QJsonObject extractJsonObject(const QString &text, const QString &varName)
 QString lookupDefaultAreaId(const QString &city)
 {
     const QString c = city.trimmed();
-    if (c == QStringLiteral("历城") || c == QStringLiteral("历城区")) return QStringLiteral("101010100");
+    if (c == QStringLiteral("历城") || c == QStringLiteral("历城区")) return QStringLiteral("101120107");
     if (c == QStringLiteral("济南") || c == QStringLiteral("济南市")) return QStringLiteral("101120101");
     if (c == QStringLiteral("北京") || c == QStringLiteral("北京市")) return QStringLiteral("101010100");
     if (c == QStringLiteral("上海") || c == QStringLiteral("上海市")) return QStringLiteral("101020100");
@@ -305,12 +310,9 @@ void WeatherService::resolveAndFetchWeather(const QString &city, const QString &
     searchUrl.setQuery(query);
 
     m_searchReply = m_networkAccessManager.get(makeChinaWeatherRequest(searchUrl));
-    connect(m_searchReply, &QNetworkReply::sslErrors, this, [reply = m_searchReply](const QList<QSslError> &errors) {
+    connect(m_searchReply, &QNetworkReply::sslErrors, this, [](const QList<QSslError> &errors) {
         for (const auto &err : errors) {
-            qWarning() << "WeatherService: Search SSL warning:" << err.errorString();
-        }
-        if (reply) {
-            reply->ignoreSslErrors();
+            qWarning() << "WeatherService: Search SSL error:" << err.errorString();
         }
     });
 
@@ -392,12 +394,9 @@ void WeatherService::fetchWeatherIndex(const QString &areaId, quint64 serial)
     weatherUrl.setQuery(query);
 
     m_weatherReply = m_networkAccessManager.get(makeChinaWeatherRequest(weatherUrl));
-    connect(m_weatherReply, &QNetworkReply::sslErrors, this, [reply = m_weatherReply](const QList<QSslError> &errors) {
+    connect(m_weatherReply, &QNetworkReply::sslErrors, this, [](const QList<QSslError> &errors) {
         for (const auto &err : errors) {
-            qWarning() << "WeatherService: WeatherIndex SSL warning:" << err.errorString();
-        }
-        if (reply) {
-            reply->ignoreSslErrors();
+            qWarning() << "WeatherService: WeatherIndex SSL error:" << err.errorString();
         }
     });
 
@@ -601,14 +600,16 @@ void WeatherService::cancelRequests()
     ++m_requestSerial;
 
     if (m_searchReply) {
-        m_searchReply->abort();
-        m_searchReply->deleteLater();
+        QNetworkReply *reply = m_searchReply;
         m_searchReply.clear();
+        reply->abort();
+        reply->deleteLater();
     }
     if (m_weatherReply) {
-        m_weatherReply->abort();
-        m_weatherReply->deleteLater();
+        QNetworkReply *reply = m_weatherReply;
         m_weatherReply.clear();
+        reply->abort();
+        reply->deleteLater();
     }
 }
 

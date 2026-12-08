@@ -185,6 +185,20 @@ void VideoPlayer::stop()
     resetFrameState();
 }
 
+void VideoPlayer::setTargetSize(const QSize &targetSize)
+{
+    if (!targetSize.isValid() || targetSize.width() <= 0 || targetSize.height() <= 0) {
+        return;
+    }
+    if (m_targetSize == targetSize) {
+        return;
+    }
+    m_targetSize = targetSize;
+    if (m_videoBackend) {
+        m_videoBackend->setTargetSize(m_targetSize);
+    }
+}
+
 void VideoPlayer::restartPlayback()
 {
     if (m_autoPlay && m_networkOnline && !m_source.isEmpty()) {

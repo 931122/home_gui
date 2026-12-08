@@ -12,8 +12,6 @@
         <file alias="qml/SettingsPopup.qml">../src/ui/qml/SettingsPopup.qml</file>
         <file alias="qml/TopBar.qml">../src/ui/qml/TopBar.qml</file>
         <file alias="qml/VideoPanel.qml">../src/ui/qml/VideoPanel.qml</file>
-        <file alias="qml/RoomSensorsPanel.qml">../src/ui/qml/RoomSensorsPanel.qml</file>
-        <file alias="qml/VideoBottomDockCard.qml">../src/ui/qml/VideoBottomDockCard.qml</file>
         <file alias="qml/VideoSurface.qml">../src/ui/qml/VideoSurface.qml</file>
         <file alias="qml/WeatherPopup.qml">../src/ui/qml/WeatherPopup.qml</file>
         <file alias="qml/WifiPopups.qml">../src/ui/qml/WifiPopups.qml</file>
@@ -27,6 +25,7 @@
         <file alias="qml/TapToWakeOverlay.qml">../src/ui/qml/TapToWakeOverlay.qml</file>
         <file alias="qml/CookerPopup.qml">../src/ui/qml/CookerPopup.qml</file>
         <file alias="qml/CookerRecipes.js">../src/ui/qml/CookerRecipes.js</file>
+        <file alias="qml/CookerTimeUtils.js">../src/ui/qml/CookerTimeUtils.js</file>
         <file alias="qml/WasherPopup.qml">../src/ui/qml/WasherPopup.qml</file>
         <file alias="qml/WasherData.js">../src/ui/qml/WasherData.js</file>
         <file alias="qml/SteamerPopup.qml">../src/ui/qml/SteamerPopup.qml</file>

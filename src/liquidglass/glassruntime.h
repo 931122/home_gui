@@ -48,7 +48,6 @@ private:
     void setBatterySaver(bool enabled);
 
     QPointer<QQuickItem> m_backdropSource;
-    QTimer m_backdropTimer;
     QTimer m_accessibilityTimer;
     QVector2D m_tilt;
     qreal m_backdropLuminance = 0.18;

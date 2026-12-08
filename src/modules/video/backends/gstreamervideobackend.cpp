@@ -4,6 +4,7 @@
 
 #include <QImage>
 #include <QMetaObject>
+#include <QPointer>
 
 #ifdef HOME_GUI_HAS_GSTREAMER
 extern "C" {
@@ -525,12 +526,16 @@ bool GstreamerVideoBackend::createCandidatePipeline(const GstreamerPipelineCandi
     m_pipeline = pipeline;
     m_appSink = GST_ELEMENT(gst_object_ref(appSink));
     m_bus = gst_element_get_bus(pipeline);
-    g_signal_connect_swapped(m_appSink, "new-sample", G_CALLBACK(&GstreamerVideoBackend::onNewSample), this);
+    m_newSampleHandlerId = g_signal_connect_swapped(m_appSink, "new-sample", G_CALLBACK(&GstreamerVideoBackend::onNewSample), this);
     return true;
 }
 
 void GstreamerVideoBackend::clearPipeline()
 {
+    if (m_appSink && m_newSampleHandlerId != 0) {
+        g_signal_handler_disconnect(m_appSink, m_newSampleHandlerId);
+        m_newSampleHandlerId = 0;
+    }
     if (m_pipeline) {
         gst_element_set_state(m_pipeline, GST_STATE_NULL);
         gst_element_get_state(m_pipeline, nullptr, nullptr, GST_SECOND / 2);
@@ -585,13 +590,20 @@ int GstreamerVideoBackend::onNewSample(void *userData)
     gst_buffer_unmap(buffer, &mapInfo);
     gst_sample_unref(sample);
 
-    QMetaObject::invokeMethod(self, [self, copy]() {
-        self->m_frameReceived = true;
-        self->m_startupTimer.stop();
-        emit self->frameReady(copy);
-        emit self->framePresentedChanged(true);
-        emit self->statusTextChanged(self->tr("playing"));
-        emit self->errorTextChanged(QString());
+    QPointer<GstreamerVideoBackend> guard(self);
+    QMetaObject::invokeMethod(self, [guard, copy]() {
+        if (!guard) {
+            return;
+        }
+        const bool isFirstFrame = !guard->m_frameReceived;
+        guard->m_frameReceived = true;
+        if (isFirstFrame) {
+            guard->m_startupTimer.stop();
+            emit guard->framePresentedChanged(true);
+            emit guard->statusTextChanged(guard->tr("playing"));
+            emit guard->errorTextChanged(QString());
+        }
+        emit guard->frameReady(copy);
     }, Qt::QueuedConnection);
     return 0;
 }

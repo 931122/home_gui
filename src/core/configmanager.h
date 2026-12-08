@@ -51,7 +51,7 @@ private:
     AppConfig m_config;
     QFileSystemWatcher *m_watcher;
     bool m_isLoaded = false;
-    bool m_ignoreNextFileChange = false;
+    int m_selfWriteIgnoreDepth = 0;
 };
 
 #endif

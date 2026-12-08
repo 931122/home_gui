@@ -168,6 +168,9 @@ private:
     QString m_pendingTargetRoomName;
     bool m_retriedVoip401 = false;
     bool m_retriedMicoapi5003 = false;
+    int m_fetchRooms500RetryCount = 0;
+    int m_oauth401RetryCount = 0;
+    int m_qrSessionId = 0;
     bool m_dialogueAppend = false;
     QMap<QString, QString> m_roomNameToId;
     QMap<QString, QString> m_deviceToRoomMap;

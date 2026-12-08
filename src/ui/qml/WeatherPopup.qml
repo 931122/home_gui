@@ -19,7 +19,8 @@ Popup {
     focus: true
     width: Math.min((Overlay.overlay ? Overlay.overlay.width : 800) * 0.96, dp(isPortrait ? 460 : 720))
     height: Math.min((Overlay.overlay ? Overlay.overlay.height : 480) * 0.94, dp(isPortrait ? 660 : 430))
-    anchors.centerIn: Overlay.overlay
+    x: Math.round(((Overlay.overlay ? Overlay.overlay.width : 800) - width) / 2)
+    y: Math.round(((Overlay.overlay ? Overlay.overlay.height : 480) - height) / 2) + Math.round(root.dragOffsetY)
     padding: 0
     clip: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

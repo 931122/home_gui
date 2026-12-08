@@ -184,7 +184,7 @@ void init()
 int joinChannel(const QString &appId,
                 const QString &token,
                 const QString &channelId,
-                quint32 uid,
+                quint64 uid,
                 bool speakerphone,
                 bool muted)
 {
@@ -194,14 +194,22 @@ int joinChannel(const QString &appId,
     }
 
     @autoreleasepool {
+        AgoraRtcEngineKit *engine = nil;
+        NSString *nsToken = nil;
+        NSString *nsChannel = nil;
+        BOOL spk = YES;
+        BOOL mute = NO;
+
         @synchronized(sAgoraLock) {
             requestRecordPermissionIfNeeded();
             sSpeakerphone = speakerphone ? YES : NO;
             sMuted = muted ? YES : NO;
+            spk = sSpeakerphone;
+            mute = sMuted;
 
             NSString *nsAppId = appId.toNSString();
-            NSString *nsToken = token.isEmpty() ? @"" : token.toNSString();
-            NSString *nsChannel = channelId.toNSString();
+            nsToken = token.isEmpty() ? @"" : token.toNSString();
+            nsChannel = channelId.toNSString();
 
             if (sRtcEngine != nil && sCurrentAppId != nil && ![sCurrentAppId isEqualToString:nsAppId]) {
                 if (sInChannel) {
@@ -209,10 +217,11 @@ int joinChannel(const QString &appId,
                     sInChannel = NO;
                 }
                 [AgoraRtcEngineKit destroy];
-                sRtcEngine = nil;
 #if !__has_feature(objc_arc)
+                [sRtcEngine release];
                 [sCurrentAppId release];
 #endif
+                sRtcEngine = nil;
                 sCurrentAppId = nil;
             }
 
@@ -238,37 +247,40 @@ int joinChannel(const QString &appId,
                 sInChannel = NO;
             }
 
-            configureIosAudioSession(YES, sSpeakerphone);
+            configureIosAudioSession(YES, spk);
 
             [sRtcEngine setChannelProfile:AgoraChannelProfileLiveBroadcasting];
             [sRtcEngine setClientRole:AgoraClientRoleBroadcaster];
             [sRtcEngine setAudioProfile:AgoraAudioProfileDefault scenario:AgoraAudioScenarioDefault];
             [sRtcEngine enableAudio];
-            [sRtcEngine setDefaultAudioRouteToSpeakerphone:sSpeakerphone];
-            [sRtcEngine setEnableSpeakerphone:sSpeakerphone];
-            [sRtcEngine muteLocalAudioStream:sMuted];
+            [sRtcEngine setDefaultAudioRouteToSpeakerphone:spk];
+            [sRtcEngine setEnableSpeakerphone:spk];
+            [sRtcEngine muteLocalAudioStream:mute];
+            engine = sRtcEngine;
+        }
 
-            int rc = [sRtcEngine joinChannelByToken:nsToken
-                                          channelId:nsChannel
-                                               info:nil
-                                                uid:static_cast<NSUInteger>(uid)
-                                        joinSuccess:nil];
-            if (rc == -17) {
-                qWarning() << "[AgoraMediaBridgeIos] joinChannel rc=-17, forcing leaveChannel and retrying";
-                [sRtcEngine leaveChannel:nil];
-                [NSThread sleepForTimeInterval:0.08];
-                rc = [sRtcEngine joinChannelByToken:nsToken
-                                          channelId:nsChannel
-                                               info:nil
-                                                uid:static_cast<NSUInteger>(uid)
-                                        joinSuccess:nil];
-            }
+        int rc = [engine joinChannelByToken:nsToken
+                                  channelId:nsChannel
+                                       info:nil
+                                        uid:static_cast<NSUInteger>(uid)
+                                joinSuccess:nil];
+        if (rc == -17) {
+            qWarning() << "[AgoraMediaBridgeIos] joinChannel rc=-17, forcing leaveChannel and retrying";
+            [engine leaveChannel:nil];
+            [NSThread sleepForTimeInterval:0.08];
+            rc = [engine joinChannelByToken:nsToken
+                                  channelId:nsChannel
+                                       info:nil
+                                        uid:static_cast<NSUInteger>(uid)
+                                joinSuccess:nil];
+        }
+        @synchronized(sAgoraLock) {
             if (rc == 0) {
                 sInChannel = YES;
             }
-            qInfo() << "[AgoraMediaBridgeIos] joinChannel rc=" << rc << "channel=" << channelId << "uid=" << uid;
-            return rc;
         }
+        qInfo() << "[AgoraMediaBridgeIos] joinChannel rc=" << rc << "channel=" << channelId << "uid=" << uid;
+        return rc;
     }
 }
 
@@ -306,7 +318,9 @@ void setSpeakerphone(bool enable)
             if (sRtcEngine != nil) {
                 [sRtcEngine setEnableSpeakerphone:sSpeakerphone];
             }
-            configureIosAudioSession(YES, sSpeakerphone);
+            if (sInChannel) {
+                configureIosAudioSession(YES, sSpeakerphone);
+            }
         }
     }
 }
@@ -319,7 +333,7 @@ namespace AgoraMediaBridgeIos {
 
 void init() {}
 
-int joinChannel(const QString &, const QString &, const QString &channelId, quint32, bool, bool)
+int joinChannel(const QString &, const QString &, const QString &channelId, quint64, bool, bool)
 {
     qWarning() << "[AgoraMediaBridgeIos] Agora iOS SDK not linked; cannot join audio channel" << channelId;
     return -1;

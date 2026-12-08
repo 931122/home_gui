@@ -77,9 +77,10 @@ Popup {
     readonly property bool isPortrait: Overlay.overlay ? (Overlay.overlay.width < Overlay.overlay.height) : (parent ? (parent.width < parent.height) : (width < height))
 
     parent: Overlay.overlay
-    anchors.centerIn: Overlay.overlay
     width: Math.min((parent ? parent.width : 800) * 0.96, root.dp(root.isPortrait ? 470 : 780))
     height: Math.min((parent ? parent.height : 480) * 0.95, root.dp(root.isPortrait ? 760 : 460))
+    x: Math.round(((parent ? parent.width : 800) - width) / 2)
+    y: Math.round(((parent ? parent.height : 480) - height) / 2) + Math.round(root.dragOffsetY)
     modal: true
     focus: true
     clip: true
@@ -134,7 +135,7 @@ Popup {
         id: drumVisualizerComp
         Item {
             id: drumItem
-            property real drumSize: root.dp(154)
+            property real drumSize: (parent && parent.drumSize !== undefined) ? parent.drumSize : root.dp(154)
             implicitWidth: drumSize
             implicitHeight: drumSize
             scale: (!root.isPoweredOn && drumClickArea.pressed) ? 0.96 : 1.0
@@ -310,7 +311,7 @@ Popup {
         id: commonProgramsComp
         Item {
             id: progContainer
-            property int gridCols: 4
+            property int gridCols: (parent && parent.gridCols !== undefined) ? parent.gridCols : 4
             implicitHeight: progGrid.implicitHeight
 
             GridLayout {
@@ -856,12 +857,14 @@ Popup {
                         spacing: root.dp(10)
 
                         Loader {
+                            active: !root.isPortrait
                             Layout.alignment: Qt.AlignHCenter
                             sourceComponent: drumVisualizerComp
                             property real drumSize: root.dp(148)
                         }
 
                         Loader {
+                            active: !root.isPortrait
                             Layout.fillWidth: true
                             sourceComponent: energyBarComp
                         }
@@ -869,6 +872,7 @@ Popup {
                         Item { Layout.fillHeight: true }
 
                         Loader {
+                            active: !root.isPortrait
                             Layout.fillWidth: true
                             sourceComponent: startPauseBtnComp
                         }
@@ -911,6 +915,7 @@ Popup {
                         }
 
                         Loader {
+                            active: !root.isPortrait
                             Layout.fillWidth: true
                             sourceComponent: commonProgramsComp
                             property int gridCols: 4
@@ -924,6 +929,7 @@ Popup {
                         }
 
                         Loader {
+                            active: !root.isPortrait
                             Layout.fillWidth: true
                             sourceComponent: parameterSettingsComp
                         }
@@ -969,6 +975,7 @@ Popup {
                                 spacing: root.dp(12)
 
                                 Loader {
+                                    active: root.isPortrait
                                     sourceComponent: drumVisualizerComp
                                     property real drumSize: root.dp(112)
                                 }
@@ -985,6 +992,7 @@ Popup {
                                     }
 
                                     Loader {
+                                        active: root.isPortrait
                                         Layout.fillWidth: true
                                         sourceComponent: energyBarComp
                                     }
@@ -1000,6 +1008,7 @@ Popup {
                             }
 
                             Loader {
+                                active: root.isPortrait
                                 Layout.fillWidth: true
                                 sourceComponent: startPauseBtnComp
                             }
@@ -1043,6 +1052,7 @@ Popup {
                             }
 
                             Loader {
+                                active: root.isPortrait
                                 Layout.fillWidth: true
                                 sourceComponent: commonProgramsComp
                                 property int gridCols: 3
@@ -1074,6 +1084,7 @@ Popup {
                             }
 
                             Loader {
+                                active: root.isPortrait
                                 Layout.fillWidth: true
                                 sourceComponent: parameterSettingsComp
                             }

@@ -77,12 +77,14 @@ ApplicationWindow {
 
     function dp(value) { return Theme.dp(value) }
     function fs(value) { return Theme.fs(value) }
-    readonly property bool hasOpenPopup: (cookerPopup.opened) ||
-                                         (washerPopup.opened) ||
-                                         (steamerPopup.opened) ||
-                                         (intercomRoomSelectPopup.opened) ||
-                                         (intercomLoginPopup.opened) ||
-                                         (xiaoaiDialoguePopup.opened) ||
+    readonly property bool hasOpenPopup: (cookerLoader.status === Loader.Ready && cookerLoader.item && cookerLoader.item.opened) ||
+                                         (washerLoader.status === Loader.Ready && washerLoader.item && washerLoader.item.opened) ||
+                                         (steamerLoader.status === Loader.Ready && steamerLoader.item && steamerLoader.item.opened) ||
+                                         (intercomRoomSelectLoader.status === Loader.Ready && intercomRoomSelectLoader.item && intercomRoomSelectLoader.item.opened) ||
+                                         (intercomLoginLoader.status === Loader.Ready && intercomLoginLoader.item && intercomLoginLoader.item.opened) ||
+                                         (voipCallLoader.status === Loader.Ready && voipCallLoader.item && voipCallLoader.item.opened) ||
+                                         (voipSpeakerSelectLoader.status === Loader.Ready && voipSpeakerSelectLoader.item && voipSpeakerSelectLoader.item.opened) ||
+                                         (xiaoaiDialogueLoader.status === Loader.Ready && xiaoaiDialogueLoader.item && xiaoaiDialogueLoader.item.opened) ||
                                          (calendarLoader.status === Loader.Ready && calendarLoader.item && calendarLoader.item.opened) ||
                                          (weatherLoader.status === Loader.Ready && weatherLoader.item && weatherLoader.item.opened) ||
                                          (cameraLoader.status === Loader.Ready && cameraLoader.item && cameraLoader.item.opened) ||
@@ -100,36 +102,47 @@ ApplicationWindow {
                 return true
             }
         }
-        if (cookerPopup.opened) {
-            if (cookerPopup.showRecipeDetail) {
-                cookerPopup.showRecipeDetail = false
+        if (cookerLoader.status === Loader.Ready && cookerLoader.item && cookerLoader.item.opened) {
+            if (cookerLoader.item.showRecipeDetail) {
+                cookerLoader.item.showRecipeDetail = false
                 return true
             }
-            if (cookerPopup.currentView !== "main") {
-                cookerPopup.currentView = "main"
+            if (cookerLoader.item.currentView !== "main") {
+                cookerLoader.item.currentView = "main"
                 return true
             }
-            cookerPopup.close()
+            cookerLoader.item.close()
             return true
         }
-        if (washerPopup.opened) {
-            washerPopup.close()
+        if (washerLoader.status === Loader.Ready && washerLoader.item && washerLoader.item.opened) {
+            washerLoader.item.close()
             return true
         }
-        if (steamerPopup.opened) {
-            steamerPopup.close()
+        if (steamerLoader.status === Loader.Ready && steamerLoader.item && steamerLoader.item.opened) {
+            steamerLoader.item.close()
             return true
         }
-        if (intercomLoginPopup.opened) {
-            intercomLoginPopup.close()
+        if (intercomLoginLoader.status === Loader.Ready && intercomLoginLoader.item && intercomLoginLoader.item.opened) {
+            intercomLoginLoader.item.close()
             return true
         }
-        if (xiaoaiDialoguePopup.opened) {
-            xiaoaiDialoguePopup.close()
+        if (xiaoaiDialogueLoader.status === Loader.Ready && xiaoaiDialogueLoader.item && xiaoaiDialogueLoader.item.opened) {
+            xiaoaiDialogueLoader.item.close()
             return true
         }
-        if (intercomRoomSelectPopup.opened) {
-            intercomRoomSelectPopup.close()
+        if (voipSpeakerSelectLoader.status === Loader.Ready && voipSpeakerSelectLoader.item && voipSpeakerSelectLoader.item.opened) {
+            voipSpeakerSelectLoader.item.close()
+            return true
+        }
+        if (voipCallLoader.status === Loader.Ready && voipCallLoader.item && voipCallLoader.item.opened) {
+            if (typeof appController !== "undefined") {
+                appController.hangupVoipCall()
+            }
+            voipCallLoader.item.close()
+            return true
+        }
+        if (intercomRoomSelectLoader.status === Loader.Ready && intercomRoomSelectLoader.item && intercomRoomSelectLoader.item.opened) {
+            intercomRoomSelectLoader.item.close()
             return true
         }
         if (settingsLoader.status === Loader.Ready && settingsLoader.item && settingsLoader.item.opened) {
@@ -189,9 +202,58 @@ ApplicationWindow {
             settingsLoader.item.open()
         }
     }
+    function openCookerPopup(actionModel) {
+        cookerLoader.pendingActionModel = actionModel
+        cookerLoader.active = true
+        if (cookerLoader.status === Loader.Ready && cookerLoader.item) {
+            cookerLoader.item.openWithAction(actionModel)
+        }
+    }
+    function openWasherPopup(actionModel) {
+        washerLoader.pendingActionModel = actionModel
+        washerLoader.active = true
+        if (washerLoader.status === Loader.Ready && washerLoader.item) {
+            washerLoader.item.openWithAction(actionModel)
+        }
+    }
+    function openSteamerPopup(actionModel) {
+        steamerLoader.pendingActionModel = actionModel
+        steamerLoader.active = true
+        if (steamerLoader.status === Loader.Ready && steamerLoader.item) {
+            steamerLoader.item.openWithAction(actionModel)
+        }
+    }
+    function openIntercomRoomSelect(durationMs) {
+        intercomRoomSelectLoader.pendingDurationMs = durationMs
+        intercomRoomSelectLoader.active = true
+        if (intercomRoomSelectLoader.status === Loader.Ready && intercomRoomSelectLoader.item) {
+            intercomRoomSelectLoader.item.openWithDuration(durationMs)
+        }
+    }
+    function openVoipCallPopup() {
+        voipCallLoader.active = true
+        if (voipCallLoader.status === Loader.Ready && voipCallLoader.item && !voipCallLoader.item.visible) {
+            voipCallLoader.item.open()
+        }
+    }
+    function openVoipSpeakerSelect() {
+        voipSpeakerSelectLoader.active = true
+        if (voipSpeakerSelectLoader.status === Loader.Ready && voipSpeakerSelectLoader.item) {
+            voipSpeakerSelectLoader.item.open()
+        }
+    }
+    function openXiaoaiDialogue(deviceId, deviceModel, deviceName) {
+        xiaoaiDialogueLoader.pendingSpeaker = { deviceId: deviceId, deviceModel: deviceModel, deviceName: deviceName }
+        xiaoaiDialogueLoader.active = true
+        if (xiaoaiDialogueLoader.status === Loader.Ready && xiaoaiDialogueLoader.item) {
+            xiaoaiDialogueLoader.item.openWithSpeaker(deviceId, deviceModel, deviceName)
+        }
+    }
     function openIntercomLoginPopup() {
-        console.log("[Main] openIntercomLoginPopup called, opening intercomLoginPopup")
-        intercomLoginPopup.open()
+        intercomLoginLoader.active = true
+        if (intercomLoginLoader.status === Loader.Ready && intercomLoginLoader.item) {
+            intercomLoginLoader.item.open()
+        }
     }
 
     // 主屏幕完整场景层（背景 + 顶栏 + 实时监控视频 + 智能家居侧边栏）
@@ -338,8 +400,6 @@ ApplicationWindow {
             // 顶部栏：摄像头切换、系统设置、天气、时间
             TopBar {
                 id: topBar
-                layer.enabled: true
-                layer.smooth: true
                 visible: !root.videoFullscreen
                 anchors.top: parent.top
                 anchors.left: parent.left
@@ -407,8 +467,6 @@ ApplicationWindow {
             // 智能家居控制面板（自适应填满剩余空间，竖屏自适应纵向弹性滑动流）
             HaSidebar {
                 id: haSidebar
-                layer.enabled: true
-                layer.smooth: true
                 visible: !root.videoFullscreen
                 isPortrait: root.isPortrait
                 anchors.top: root.isPortrait ? mainVideoCard.bottom : parent.top
@@ -422,13 +480,13 @@ ApplicationWindow {
                 cardRadius: root.cardRadius
                 backgroundSource: ambientBackdrop
                 onCookerRequested: function(actionModel) {
-                    cookerPopup.openWithAction(actionModel)
+                    root.openCookerPopup(actionModel)
                 }
                 onWasherRequested: function(actionModel) {
-                    washerPopup.openWithAction(actionModel)
+                    root.openWasherPopup(actionModel)
                 }
                 onSteamerRequested: function(actionModel) {
-                    steamerPopup.openWithAction(actionModel)
+                    root.openSteamerPopup(actionModel)
                 }
             }
         }
@@ -539,81 +597,130 @@ ApplicationWindow {
         }
     }
 
-    CookerPopup {
-        id: cookerPopup
-        isPortrait: root.isPortrait
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-    }
-
-    WasherPopup {
-        id: washerPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-    }
-
-    SteamerPopup {
-        id: steamerPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-    }
-
-    IntercomRoomSelectPopup {
-        id: intercomRoomSelectPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-        onSpeakerSelectRequested: voipSpeakerSelectPopup.open()
-    }
-
-    VoipCallPopup {
-        id: voipCallPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-    }
-
-    VoipSpeakerSelectPopup {
-        id: voipSpeakerSelectPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
-        onDialogueRequested: (deviceId, deviceModel, deviceName) => {
-            xiaoaiDialoguePopup.openWithSpeaker(deviceId, deviceModel, deviceName)
+    Loader {
+        id: cookerLoader
+        active: false
+        source: "CookerPopup.qml"
+        property var pendingActionModel: null
+        onLoaded: {
+            item.isPortrait = Qt.binding(function() { return root.isPortrait })
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.openWithAction(pendingActionModel)
         }
     }
 
-    XiaoaiDialoguePopup {
-        id: xiaoaiDialoguePopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
+    Loader {
+        id: washerLoader
+        active: false
+        source: "WasherPopup.qml"
+        property var pendingActionModel: null
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.openWithAction(pendingActionModel)
+        }
     }
 
-    IntercomLoginPopup {
-        id: intercomLoginPopup
-        scaleUnit: root.su
-        panelRadius: root.panelRadius
-        cardRadius: root.cardRadius
-        chipRadius: root.chipRadius
-        onClosed: root.contentItem.forceActiveFocus()
+    Loader {
+        id: steamerLoader
+        active: false
+        source: "SteamerPopup.qml"
+        property var pendingActionModel: null
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.openWithAction(pendingActionModel)
+        }
+    }
+
+    Loader {
+        id: intercomRoomSelectLoader
+        active: false
+        source: "IntercomRoomSelectPopup.qml"
+        property int pendingDurationMs: 0
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.speakerSelectRequested.connect(root.openVoipSpeakerSelect)
+            item.openWithDuration(pendingDurationMs)
+        }
+    }
+
+    Loader {
+        id: voipCallLoader
+        active: false
+        source: "VoipCallPopup.qml"
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            if (typeof appController !== "undefined" && appController.voipActive) {
+                item.open()
+            }
+        }
+    }
+
+    Loader {
+        id: voipSpeakerSelectLoader
+        active: false
+        source: "VoipSpeakerSelectPopup.qml"
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.dialogueRequested.connect(root.openXiaoaiDialogue)
+            item.open()
+        }
+    }
+
+    Loader {
+        id: xiaoaiDialogueLoader
+        active: false
+        source: "XiaoaiDialoguePopup.qml"
+        property var pendingSpeaker: null
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            if (pendingSpeaker) {
+                item.openWithSpeaker(pendingSpeaker.deviceId, pendingSpeaker.deviceModel, pendingSpeaker.deviceName)
+            } else {
+                item.open()
+            }
+        }
+    }
+
+    Loader {
+        id: intercomLoginLoader
+        active: false
+        source: "IntercomLoginPopup.qml"
+        onLoaded: {
+            item.scaleUnit = root.su
+            item.panelRadius = root.panelRadius
+            item.cardRadius = root.cardRadius
+            item.chipRadius = root.chipRadius
+            item.closed.connect(function() { root.contentItem.forceActiveFocus() })
+            item.open()
+        }
     }
 
     // 小爱家庭传声 (Intercom) 悬浮语音按钮
@@ -627,17 +734,22 @@ ApplicationWindow {
         visible: !root.videoFullscreen
         z: 1050
         onRoomSelectRequested: function(ms) {
-            intercomRoomSelectPopup.openWithDuration(ms)
+            root.openIntercomRoomSelect(ms)
         }
         onSpeakerSelectRequested: {
-            voipSpeakerSelectPopup.open()
+            root.openVoipSpeakerSelect()
         }
     }
 
     Connections {
         target: (typeof appController !== "undefined") ? appController : null
         function onIntercomRecordingReady(durationMs) {
-            intercomRoomSelectPopup.openWithDuration(durationMs)
+            root.openIntercomRoomSelect(durationMs)
+        }
+        function onVoipStateChanged() {
+            if (appController && appController.voipActive) {
+                root.openVoipCallPopup()
+            }
         }
         function onIntercomLoginResult(success, message) {
             root.showToast(message, success ? "qrc:/icons/check.svg" : "qrc:/icons/close.svg")
@@ -652,10 +764,22 @@ ApplicationWindow {
         id: tapToWakeOverlay
     }
 
-    // Android 启动屏过渡层：与 Linux BootSplash 保持完全一致的视觉排版与停留动效
-    BootSplashView {
-        id: bootSplashOverlay
-        visible: ((typeof appController !== "undefined" && appController.isAndroid) || Qt.platform.os === "android") && !finished
+    // Android 启动屏过渡层：仅在 Android 平台按需加载
+    Loader {
+        id: bootSplashLoader
+        anchors.fill: parent
+        active: root.isAndroidPlatform
+        source: "BootSplashView.qml"
+        onLoaded: {
+            if (item) {
+                item.visible = Qt.binding(function() { return !item.finished })
+                item.finishedChanged.connect(function() {
+                    if (item.finished) {
+                        bootSplashLoader.active = false
+                    }
+                })
+            }
+        }
     }
 
     // 全局 Liquid Glass 2.0 悬浮高透微晶 Toast 胶囊

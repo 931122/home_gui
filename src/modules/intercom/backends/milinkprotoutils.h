@@ -79,10 +79,10 @@ enum SignalAction : quint32 {
 
 inline QByteArray randomAsciiKey(int length = 16)
 {
-    static constexpr char kAlphabet[] = "abcdefghijklmnopqrstuvwxy";
+    static constexpr char kAlphabet[] = "abcdefghijklmnopqrstuvwxyz";
     QByteArray out(length, '\0');
     for (int i = 0; i < length; ++i) {
-        out[i] = kAlphabet[QRandomGenerator::global()->bounded(static_cast<int>(sizeof(kAlphabet) - 1))];
+        out[i] = kAlphabet[QRandomGenerator::system()->bounded(static_cast<int>(sizeof(kAlphabet) - 1))];
     }
     return out;
 }
@@ -591,6 +591,7 @@ inline QByteArray zlibDecompress(const QByteArray &compressed, bool *ok = nullpt
     }
 
     QByteArray out;
+    static constexpr int kMaxDecompressedBytes = 16 * 1024 * 1024;
     char chunk[4096];
     int rc = Z_OK;
     do {
@@ -603,6 +604,10 @@ inline QByteArray zlibDecompress(const QByteArray &compressed, bool *ok = nullpt
         }
         const int have = static_cast<int>(sizeof(chunk) - strm.avail_out);
         if (have > 0) {
+            if (out.size() + have > kMaxDecompressedBytes) {
+                inflateEnd(&strm);
+                return QByteArray();
+            }
             out.append(chunk, have);
         }
     } while (rc != Z_STREAM_END);
@@ -834,8 +839,11 @@ inline bool tryExtractFrame(QByteArray &rxBuffer, ParsedFrame &outFrame, QString
             rxBuffer.remove(0, magicIdx);
             raw = reinterpret_cast<const uchar *>(rxBuffer.constData());
         } else {
+            // 保留末尾最多 3 字节以防 "mlp\0" 魔数跨 TCP 分包被截断
             outError = QStringLiteral("Invalid MiLink magic bytes");
-            rxBuffer.clear();
+            if (rxBuffer.size() > 3) {
+                rxBuffer = rxBuffer.right(3);
+            }
             return false;
         }
         if (rxBuffer.size() < 8) {
@@ -1033,7 +1041,10 @@ public:
         outMsg.rawEncodeType = pkt.encodeType;
 
         QByteArray plaintext = pkt.payload;
-        if (pkt.encodeType != EncodeNone && !aesKey.isEmpty()) {
+        if (pkt.encodeType != EncodeNone) {
+            if (aesKey.isEmpty()) {
+                return false;
+            }
             bool decOk = false;
             if (pkt.version >= 4 && pkt.extra.size() == 16) {
                 plaintext = Crypto::aesGcmDecrypt(aesKey, pkt.payload, pkt.extra, &decOk);

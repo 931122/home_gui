@@ -147,7 +147,7 @@ Rectangle {
                         color: "#7f9aac"
                         font.pixelSize: root.isVeryCompact ? root.fs(7.5) : (root.isCompact ? root.fs(8) : root.fs(9))
                         elide: Text.ElideRight
-                        width: root.isVeryCompact ? root.dp(56) : -1
+                        width: root.isVeryCompact ? root.dp(56) : implicitWidth
                     }
                 }
             }

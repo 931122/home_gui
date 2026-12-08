@@ -20,14 +20,12 @@ GlassPopup {
     function fs(val) { return Theme.fs(val) }
 
     onOpened: {
-        console.log("[IntercomLoginPopup] Opened! Calling startIntercomQrLogin...")
         if (typeof appController !== "undefined") {
             appController.startIntercomQrLogin()
         }
     }
 
     onClosed: {
-        console.log("[IntercomLoginPopup] Closed! Calling cancelIntercomQrLogin...")
         if (typeof appController !== "undefined") {
             appController.cancelIntercomQrLogin()
         }
@@ -100,7 +98,7 @@ GlassPopup {
 
                             BusyIndicator {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                running: true
+                                running: root.opened && !root.isPortrait && landscapeQrImg.status !== Image.Ready
                                 implicitWidth: root.dp(32)
                                 implicitHeight: root.dp(32)
                             }
@@ -314,7 +312,7 @@ GlassPopup {
 
                                 BusyIndicator {
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    running: true
+                                    running: root.opened && root.isPortrait && portraitQrImg.status !== Image.Ready
                                     implicitWidth: root.dp(28)
                                     implicitHeight: root.dp(28)
                                 }

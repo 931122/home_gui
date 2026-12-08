@@ -9,6 +9,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRandomGenerator>
+#include <QSignalBlocker>
 #include <QUrlQuery>
 #include <QUuid>
 
@@ -33,6 +34,7 @@ Java_org_qtproject_example_home_1gui_AgoraMediaBridge_nativeOnAgoraJoined(JNIEnv
         env->ReleaseStringUTFChars(channel, chars);
     }
     const quint32 u = static_cast<quint32>(uid);
+    if (!qApp) return;
     QMetaObject::invokeMethod(qApp, [ch, u]() {
         if (EmbeddedVoipBackend *b = EmbeddedVoipBackend::instance()) {
             b->notifyAgoraJoined(ch, u);
@@ -44,6 +46,7 @@ JNIEXPORT void JNICALL
 Java_org_qtproject_example_home_1gui_AgoraMediaBridge_nativeOnAgoraUserJoined(JNIEnv *, jclass, jint uid)
 {
     const quint32 u = static_cast<quint32>(uid);
+    if (!qApp) return;
     QMetaObject::invokeMethod(qApp, [u]() {
         if (EmbeddedVoipBackend *b = EmbeddedVoipBackend::instance()) {
             b->notifyAgoraUserJoined(u);
@@ -56,6 +59,7 @@ Java_org_qtproject_example_home_1gui_AgoraMediaBridge_nativeOnAgoraUserOffline(J
 {
     const quint32 u = static_cast<quint32>(uid);
     const int r = static_cast<int>(reason);
+    if (!qApp) return;
     QMetaObject::invokeMethod(qApp, [u, r]() {
         if (EmbeddedVoipBackend *b = EmbeddedVoipBackend::instance()) {
             b->notifyAgoraUserOffline(u, r);
@@ -67,6 +71,7 @@ JNIEXPORT void JNICALL
 Java_org_qtproject_example_home_1gui_AgoraMediaBridge_nativeOnAgoraError(JNIEnv *, jclass, jint errCode)
 {
     const int err = static_cast<int>(errCode);
+    if (!qApp) return;
     QMetaObject::invokeMethod(qApp, [err]() {
         if (EmbeddedVoipBackend *b = EmbeddedVoipBackend::instance()) {
             b->notifyAgoraError(err);
@@ -78,6 +83,7 @@ JNIEXPORT void JNICALL
 Java_org_qtproject_example_home_1gui_AgoraMediaBridge_nativeOnAgoraAudioRoute(JNIEnv *, jclass, jboolean isSpeaker)
 {
     const bool speaker = (isSpeaker != JNI_FALSE);
+    if (!qApp) return;
     QMetaObject::invokeMethod(qApp, [speaker]() {
         if (EmbeddedVoipBackend *b = EmbeddedVoipBackend::instance()) {
             b->notifyAgoraAudioRoute(speaker);
@@ -170,16 +176,8 @@ void EmbeddedVoipBackend::init(const QString &userId, const QString &serviceToke
     const QString newMimc = mimcId.trimmed();
 
     if (newTok != m_serviceToken || newUid != m_userId) {
-        if (m_tcpSocket && m_tcpSocket->state() != QAbstractSocket::UnconnectedState) {
-            m_tcpSocket->disconnectFromHost();
-        }
-        m_authState = AuthDisconnected;
-        m_channelWid = 0;
+        resetAuthSession(true);
         m_callerVuid = 0;
-        m_voipSecurityKey.clear();
-        m_realNameGtkeyB2.clear();
-        m_realNameB2.clear();
-        m_suid = 0;
     }
 
     m_userId = newUid;
@@ -271,6 +269,9 @@ void EmbeddedVoipBackend::beginCallFlow(int groupInviteType,
     m_targetDeviceType = deviceType;
 
     m_roomId = 0;
+    m_seqGroupInvite = 0;
+    m_seqAgoraAppId = 0;
+    m_seqAgoraToken = 0;
     m_agoraAppId.clear();
     m_agoraToken.clear();
     m_agoraJoinRequested = false;
@@ -428,6 +429,8 @@ void EmbeddedVoipBackend::resetAuthSession(bool closeSocket)
 
     if (closeSocket && m_tcpSocket) {
         if (m_tcpSocket->state() != QAbstractSocket::UnconnectedState) {
+            // 阻止 abort() 同步触发 handleSocketDisconnected() 把正在重连的通话误判为失败
+            QSignalBlocker blocker(m_tcpSocket);
             m_tcpSocket->abort();
         }
     }
@@ -1066,7 +1069,7 @@ void EmbeddedVoipBackend::joinAgoraMediaChannel()
         m_agoraAppId,
         m_agoraToken,
         channelName,
-        static_cast<quint32>(m_callerVuid),
+        m_callerVuid,
         m_speakerphone,
         m_muted
     );

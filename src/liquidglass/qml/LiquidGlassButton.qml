@@ -264,7 +264,7 @@ Item {
         property real startY: 0
         property bool dragTriggered: false
 
-        onPressed: {
+        onPressed: function(mouse) {
             startX = mouse.x
             startY = mouse.y
             dragTriggered = false
@@ -276,7 +276,7 @@ Item {
             }
         }
 
-        onPositionChanged: {
+        onPositionChanged: function(mouse) {
             var dx = mouse.x - startX
             var dy = mouse.y - startY
 

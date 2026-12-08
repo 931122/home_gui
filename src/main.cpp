@@ -34,6 +34,28 @@
 #include "liquidglass/glassruntime.h"
 #include "ui/videoitem.h"
 
+#if defined(Q_OS_MACOS)
+#include "core/platform_mac.h"
+#include "core/widgetbridge.h"
+#include <QFileOpenEvent>
+
+class MacFileOpenFilter : public QObject {
+public:
+    explicit MacFileOpenFilter(QObject *parent = nullptr) : QObject(parent) {}
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override {
+        if (event->type() == QEvent::FileOpen) {
+            auto *openEvent = static_cast<QFileOpenEvent *>(event);
+            const QString urlStr = openEvent->url().toString();
+            qInfo() << "[main] Received QFileOpenEvent URL:" << urlStr;
+            PlatformMac::handleUrl(urlStr);
+            return true;
+        }
+        return QObject::eventFilter(obj, event);
+    }
+};
+#endif
+
 #if defined(Q_OS_ANDROID)
 #include <android/log.h>
 #include <QtCore/QJniObject>
@@ -163,6 +185,14 @@ static QString resolveConfigPath(int argc, char *argv[])
     if (isValidHomeGuiConfig(localConfig)) {
         return QFileInfo(localConfig).absoluteFilePath();
     }
+
+#if defined(Q_OS_MACOS)
+    // 检查 macOS .app Bundle Resources 目录中的配置文件
+    const QString macResourceConfig = QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources/config.yaml");
+    if (isValidHomeGuiConfig(macResourceConfig)) {
+        return QFileInfo(macResourceConfig).absoluteFilePath();
+    }
+#endif
 
     // 5. 检查 AppData / Documents 目录下的 config.yaml (移动端推荐)
     const QString appDataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -469,6 +499,12 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("home_gui"));
     app.setOrganizationName(QStringLiteral("home_gui"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
+#if defined(Q_OS_MACOS)
+    // macOS 上点击窗口关闭按钮时不退出程序，常驻后台并通过菜单栏图标与小组件交互
+    app.setQuitOnLastWindowClosed(false);
+    static MacFileOpenFilter macUrlFilter;
+    app.installEventFilter(&macUrlFilter);
+#endif
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     std::unique_ptr<BootSplash> bootSplash(new BootSplash(bootPlatformConfig));
 #else
@@ -567,6 +603,11 @@ int main(int argc, char *argv[])
             rootWindow->show();
             rootWindow->raise();
         }
+#if defined(Q_OS_MACOS)
+        PlatformMac::setupTrayAndWindowBehavior(rootWindow);
+        PlatformMac::requestMediaPermissions();
+        WidgetBridge::instance()->initialize(&globalState, &moduleManager, &configManager);
+#endif
 #endif
 
         auto frameConnection = std::make_shared<QMetaObject::Connection>();
