@@ -367,6 +367,7 @@ Rectangle {
         border.color: Qt.rgba(1, 1, 1, 0.16)
         border.width: 1
         clip: true
+        z: 900
         visible: globalState.onvifAvailable
 
         function snapToBottomRight() {

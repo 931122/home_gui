@@ -3,12 +3,41 @@
 
 #include <QHash>
 #include <QList>
+#include <QStringList>
 #include <QThread>
+#include <QUrl>
 #include <atomic>
 
 #include "core/imodule.h"
 #include "modules/video/cameratalkbackclient.h"
 #include "modules/video/onvifclient.h"
+
+class TalkbackProbeWorker : public QObject
+{
+    Q_OBJECT
+
+public:
+    void setActiveGeneration(quint64 gen) { m_activeGeneration.store(gen, std::memory_order_release); }
+    void requestShutdown() { m_shuttingDown.store(true, std::memory_order_release); }
+
+public slots:
+    void probeActive(const QUrl &authRtspUrl, quint64 generation);
+    void prewarmUrls(const QStringList &urls, quint64 generation);
+
+signals:
+    void talkbackCapabilityChanged(const TalkbackCapability &capability);
+
+private:
+    struct CachedTalkbackEntry
+    {
+        TalkbackCapability cap;
+        qint64 resolvedAtMs = 0;
+    };
+
+    QHash<QString, CachedTalkbackEntry> m_cache;
+    std::atomic<quint64> m_activeGeneration{0};
+    std::atomic<bool> m_shuttingDown{false};
+};
 
 class VideoWorker : public QObject
 {
@@ -38,7 +67,7 @@ public slots:
     void prewarmOnvifCameras(const QList<VideoConfig> &cameras, quint64 generation);
     void shutdown(quint64 generation = 0);
     void abort();
-    // PTZ 方向控制和停止命令都从这里下发。
+    // PTZ 方向控制和停止命令都从这里下发（严格 FIFO 串行，禁止嵌套事件循环重入倒序）。
     void movePtz(const QString &direction);
 
 signals:
@@ -51,7 +80,8 @@ signals:
     void ptzStatusChanged(const QString &status);
     void ptzAvailabilityChanged(bool available);
     void ptzZoomAvailabilityChanged(bool available);
-    void talkbackCapabilityChanged(const TalkbackCapability &capability);
+    void activeStreamResolved(const QUrl &authRtspUrl, quint64 generation);
+    void prewarmTalkbackRequested(const QStringList &urls, quint64 generation);
 
 private:
     struct CachedOnvifEntry
@@ -60,24 +90,20 @@ private:
         qint64 resolvedAtMs = 0;
     };
 
-    struct CachedTalkbackEntry
-    {
-        TalkbackCapability cap;
-        qint64 resolvedAtMs = 0;
-    };
-
     void resetUnavailable(const QString &ptzStatus);
     void applyResolvedOnvif(const OnvifStreamInfo &streamInfo, quint64 generation);
-    void resolveTalkbackForUrl(const QUrl &authRtspUrl, quint64 generation);
+    void drainPtzQueue();
 
     VideoConfig m_config;
     QString m_profileToken;
     QString m_ptzServiceUrl;
     OnvifClient *m_onvifClient = nullptr;
+    OnvifClient *m_ptzClient = nullptr;
     QHash<QString, CachedOnvifEntry> m_onvifCache;
-    QHash<QString, CachedTalkbackEntry> m_talkbackCache;
+    QStringList m_ptzQueue;
     std::atomic<quint64> m_generation{0};
     bool m_inOnvifCall = false;
+    bool m_inPtzCall = false;
 };
 
 class VideoModule : public IModule
@@ -106,6 +132,8 @@ private:
     QList<VideoConfig> m_cameras;
     QThread m_workerThread;
     VideoWorker *m_worker;
+    QThread m_talkbackProbeThread;
+    TalkbackProbeWorker *m_talkbackProbeWorker = nullptr;
     CameraTalkbackClient *m_talkbackClient = nullptr;
     TalkbackCapability m_activeTalkbackCap;
 };
