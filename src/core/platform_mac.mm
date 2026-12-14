@@ -39,8 +39,13 @@ protected:
 
 } // namespace
 
-@interface HomeGuiMacBridge : NSObject
+namespace PlatformMac {
+static bool isMainWindowVisible();
+}
+
+@interface HomeGuiMacBridge : NSObject <NSMenuDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
+@property (nonatomic, strong) NSMenuItem *toggleWindowItem;
 @property (nonatomic, weak) NSWindow *mainWindow;
 - (void)handleGetURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
 @end
@@ -90,14 +95,11 @@ static HomeGuiMacBridge *s_bridgeInstance = nil;
     }
 
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"HomeGui"];
+    menu.delegate = self;
 
-    NSMenuItem *showItem = [[NSMenuItem alloc] initWithTitle:@"显示主界面" action:@selector(onShowMainWindow:) keyEquivalent:@"s"];
-    [showItem setTarget:self];
-    [menu addItem:showItem];
-
-    NSMenuItem *hideItem = [[NSMenuItem alloc] initWithTitle:@"隐藏到后台" action:@selector(onHideMainWindow:) keyEquivalent:@"h"];
-    [hideItem setTarget:self];
-    [menu addItem:hideItem];
+    self.toggleWindowItem = [[NSMenuItem alloc] initWithTitle:@"隐藏到后台" action:@selector(onToggleMainWindow:) keyEquivalent:@"h"];
+    [self.toggleWindowItem setTarget:self];
+    [menu addItem:self.toggleWindowItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -108,12 +110,27 @@ static HomeGuiMacBridge *s_bridgeInstance = nil;
     self.statusItem.menu = menu;
 }
 
-- (void)onShowMainWindow:(id)sender {
-    PlatformMac::showMainWindow();
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    Q_UNUSED(menu);
+    if (!self.toggleWindowItem) {
+        return;
+    }
+    if (PlatformMac::isMainWindowVisible()) {
+        self.toggleWindowItem.title = @"隐藏到后台";
+        self.toggleWindowItem.keyEquivalent = @"h";
+    } else {
+        self.toggleWindowItem.title = @"显示主界面";
+        self.toggleWindowItem.keyEquivalent = @"s";
+    }
 }
 
-- (void)onHideMainWindow:(id)sender {
-    PlatformMac::hideMainWindow();
+- (void)onToggleMainWindow:(id)sender {
+    Q_UNUSED(sender);
+    if (PlatformMac::isMainWindowVisible()) {
+        PlatformMac::hideMainWindow();
+    } else {
+        PlatformMac::showMainWindow();
+    }
 }
 
 - (void)onQuitApp:(id)sender {
@@ -211,14 +228,34 @@ void requestMediaPermissions()
     }
 }
 
+static bool isMainWindowVisible()
+{
+    if (s_quickWindow) {
+        const bool minimized = (s_quickWindow->windowStates() & Qt::WindowMinimized)
+                               || s_quickWindow->visibility() == QWindow::Minimized;
+        return s_quickWindow->isVisible() && !minimized;
+    }
+    if (s_bridgeInstance && s_bridgeInstance.mainWindow) {
+        return s_bridgeInstance.mainWindow.isVisible && !s_bridgeInstance.mainWindow.isMiniaturized;
+    }
+    return false;
+}
+
 void showMainWindow()
 {
     if (s_quickWindow) {
-        s_quickWindow->show();
+        if (s_quickWindow->windowStates() & Qt::WindowMinimized) {
+            s_quickWindow->showNormal();
+        } else {
+            s_quickWindow->show();
+        }
         s_quickWindow->raise();
         s_quickWindow->requestActivate();
     }
     if (s_bridgeInstance && s_bridgeInstance.mainWindow) {
+        if (s_bridgeInstance.mainWindow.isMiniaturized) {
+            [s_bridgeInstance.mainWindow deminiaturize:nil];
+        }
         [s_bridgeInstance.mainWindow makeKeyAndOrderFront:nil];
     }
     [NSApp activateIgnoringOtherApps:YES];

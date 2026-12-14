@@ -27,9 +27,12 @@ void VideoPlayer::setSource(const QUrl &source)
         return;
     }
 
+    const bool willSwitchDirectly = m_autoPlay && m_networkOnline && source.isValid() && !source.isEmpty();
     if (m_videoBackend) {
         m_restartTimer.stop();
-        m_videoBackend->stop();
+        if (!willSwitchDirectly) {
+            m_videoBackend->stop();
+        }
         setFramePresented(false);
     }
 
@@ -138,6 +141,28 @@ bool VideoPlayer::framePresented() const
     return m_framePresented;
 }
 
+bool VideoPlayer::audioMuted() const
+{
+    return m_audioMuted;
+}
+
+void VideoPlayer::setAudioMuted(bool muted)
+{
+    if (m_audioMuted == muted) {
+        return;
+    }
+    m_audioMuted = muted;
+    if (m_videoBackend) {
+        m_videoBackend->setAudioMuted(m_audioMuted);
+    }
+    emit audioMutedChanged();
+}
+
+bool VideoPlayer::hasAudio() const
+{
+    return m_hasAudio;
+}
+
 void VideoPlayer::play(const QSize &targetSize)
 {
     m_targetSize = targetSize.isValid() ? targetSize : QSize(640, 360);
@@ -196,6 +221,17 @@ void VideoPlayer::setTargetSize(const QSize &targetSize)
     m_targetSize = targetSize;
     if (m_videoBackend) {
         m_videoBackend->setTargetSize(m_targetSize);
+    }
+}
+
+void VideoPlayer::setStandbySources(const QList<QUrl> &sources)
+{
+    if (m_standbySources == sources) {
+        return;
+    }
+    m_standbySources = sources;
+    if (m_videoBackend) {
+        m_videoBackend->setStandbySources(m_standbySources);
     }
 }
 
@@ -265,7 +301,22 @@ void VideoPlayer::ensureBackend()
             this, &VideoPlayer::handleBackendDecoderChanged);
     connect(m_videoBackend, &AbstractVideoBackend::finished,
             this, &VideoPlayer::handleBackendFinished);
+    connect(m_videoBackend, &AbstractVideoBackend::hasAudioChanged,
+            this, &VideoPlayer::setHasAudio);
     m_videoBackend->setNetworkOnline(m_networkOnline);
+    m_videoBackend->setAudioMuted(m_audioMuted);
+    if (!m_standbySources.isEmpty()) {
+        m_videoBackend->setStandbySources(m_standbySources);
+    }
+}
+
+void VideoPlayer::setHasAudio(bool hasAudio)
+{
+    if (m_hasAudio == hasAudio) {
+        return;
+    }
+    m_hasAudio = hasAudio;
+    emit hasAudioChanged();
 }
 
 void VideoPlayer::handleBackendDecoderChanged(const QString &decoderName)

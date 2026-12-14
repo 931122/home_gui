@@ -1,6 +1,7 @@
 #ifndef GLOBALSTATE_H
 #define GLOBALSTATE_H
 
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -12,6 +13,7 @@ class GlobalState : public QObject
     Q_OBJECT
     Q_PROPERTY(QString platform READ platform NOTIFY platformChanged)
     Q_PROPERTY(QString videoStreamUrl READ videoStreamUrl NOTIFY videoStreamUrlChanged)
+    Q_PROPERTY(QStringList standbyVideoStreamUrls READ standbyVideoStreamUrls NOTIFY standbyVideoStreamUrlsChanged)
     Q_PROPERTY(bool onvifAvailable READ onvifAvailable NOTIFY onvifAvailableChanged)
     Q_PROPERTY(bool onvifProfileSwitchSupported READ onvifProfileSwitchSupported NOTIFY onvifProfileSwitchSupportedChanged)
     Q_PROPERTY(QString onvifCurrentProfile READ onvifCurrentProfile NOTIFY onvifCurrentProfileChanged)
@@ -30,6 +32,9 @@ class GlobalState : public QObject
     Q_PROPERTY(QString xiaozhiText READ xiaozhiText NOTIFY xiaozhiTextChanged)
     Q_PROPERTY(bool ptzAvailable READ ptzAvailable NOTIFY ptzAvailableChanged)
     Q_PROPERTY(bool ptzZoomAvailable READ ptzZoomAvailable NOTIFY ptzZoomAvailableChanged)
+    Q_PROPERTY(bool talkbackAvailable READ talkbackAvailable NOTIFY talkbackStateChanged)
+    Q_PROPERTY(bool talkbackActive READ talkbackActive NOTIFY talkbackStateChanged)
+    Q_PROPERTY(QString talkbackStatus READ talkbackStatus NOTIFY talkbackStateChanged)
     Q_PROPERTY(bool reducedEffects READ reducedEffects NOTIFY reducedEffectsChanged)
     Q_PROPERTY(QString activeVideoDecoder READ activeVideoDecoder WRITE setActiveVideoDecoder NOTIFY activeVideoDecoderChanged)
     Q_PROPERTY(bool intercomAvailable READ intercomAvailable NOTIFY intercomStateChanged)
@@ -56,6 +61,8 @@ public:
 
     QString platform() const;
     QString videoStreamUrl() const;
+    QStringList standbyVideoStreamUrls() const;
+    QString resolvedCameraStreamUrl(const QString &cameraUrl) const;
     bool onvifAvailable() const;
     bool onvifProfileSwitchSupported() const;
     QString onvifCurrentProfile() const;
@@ -74,6 +81,9 @@ public:
     QString xiaozhiText() const;
     bool ptzAvailable() const;
     bool ptzZoomAvailable() const;
+    bool talkbackAvailable() const;
+    bool talkbackActive() const;
+    QString talkbackStatus() const;
     bool reducedEffects() const;
     QString activeVideoDecoder() const;
     bool intercomAvailable() const;
@@ -112,6 +122,8 @@ public:
 public slots:
     void setPlatform(const QString &platform);
     void setVideoStreamUrl(const QString &videoStreamUrl);
+    void setStandbyVideoStreamUrls(const QStringList &urls);
+    void setResolvedCameraStreamUrl(const QString &cameraUrl, const QString &streamUrl);
     void setOnvifAvailable(bool onvifAvailable);
     void setOnvifProfileSwitchSupported(bool supported);
     void setOnvifCurrentProfile(const QString &profile);
@@ -130,6 +142,9 @@ public slots:
     void setXiaozhiText(const QString &text);
     void setPtzAvailable(bool ptzAvailable);
     void setPtzZoomAvailable(bool ptzZoomAvailable);
+    void setTalkbackAvailable(bool available);
+    void setTalkbackActive(bool active);
+    void setTalkbackStatus(const QString &status);
     void setReducedEffects(bool reducedEffects);
     void setActiveVideoDecoder(const QString &decoder);
     void setIntercomAvailable(bool available);
@@ -166,6 +181,8 @@ public slots:
 signals:
     void platformChanged();
     void videoStreamUrlChanged();
+    void standbyVideoStreamUrlsChanged();
+    void resolvedCameraStreamsChanged();
     void onvifAvailableChanged();
     void onvifProfileSwitchSupportedChanged();
     void onvifCurrentProfileChanged();
@@ -181,6 +198,7 @@ signals:
     void xiaozhiTextChanged();
     void ptzAvailableChanged();
     void ptzZoomAvailableChanged();
+    void talkbackStateChanged();
     void reducedEffectsChanged();
     void activeVideoDecoderChanged();
     void intercomStateChanged();
@@ -204,6 +222,8 @@ signals:
 private:
     QString m_platform;
     QString m_videoStreamUrl;
+    QStringList m_standbyVideoStreamUrls;
+    QHash<QString, QString> m_resolvedCameraStreams;
     bool m_onvifAvailable = false;
     bool m_onvifProfileSwitchSupported = false;
     QString m_onvifCurrentProfile;
@@ -222,6 +242,9 @@ private:
     QString m_xiaozhiText;
     bool m_ptzAvailable = false;
     bool m_ptzZoomAvailable = false;
+    bool m_talkbackAvailable = false;
+    bool m_talkbackActive = false;
+    QString m_talkbackStatus;
     bool m_reducedEffects = false;
     QString m_activeVideoDecoder;
     bool m_intercomAvailable = false;

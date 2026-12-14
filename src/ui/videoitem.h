@@ -22,6 +22,9 @@ class VideoItem : public QQuickItem
     Q_PROPERTY(QString sharedFrameKey READ sharedFrameKey WRITE setSharedFrameKey NOTIFY sharedFrameKeyChanged)
     Q_PROPERTY(bool publishFrames READ publishFrames WRITE setPublishFrames NOTIFY publishFramesChanged)
     Q_PROPERTY(bool useSharedFrame READ useSharedFrame WRITE setUseSharedFrame NOTIFY useSharedFrameChanged)
+    Q_PROPERTY(QStringList standbySources READ standbySources WRITE setStandbySources NOTIFY standbySourcesChanged)
+    Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
+    Q_PROPERTY(bool hasAudio READ hasAudio NOTIFY hasAudioChanged)
     Q_PROPERTY(bool framePresented READ framePresented NOTIFY framePresentedChanged)
     Q_PROPERTY(QString activeDecoder READ activeDecoder NOTIFY activeDecoderChanged)
 
@@ -53,6 +56,13 @@ public:
     bool useSharedFrame() const;
     void setUseSharedFrame(bool useSharedFrame);
 
+    QStringList standbySources() const;
+    void setStandbySources(const QStringList &sources);
+
+    bool audioMuted() const;
+    void setAudioMuted(bool muted);
+    bool hasAudio() const;
+
     bool framePresented() const;
     QString activeDecoder() const;
 
@@ -66,6 +76,9 @@ signals:
     void sharedFrameKeyChanged();
     void publishFramesChanged();
     void useSharedFrameChanged();
+    void standbySourcesChanged();
+    void audioMutedChanged();
+    void hasAudioChanged();
     void framePresentedChanged();
 
 public slots:
@@ -95,6 +108,7 @@ private:
     QTimer m_sharedFrameTimer;
     QSize m_lastTargetFrameSize;
     QString m_sharedFrameKey;
+    QStringList m_standbySources;
     qint64 m_lastSharedInsertMs = 0;
     bool m_desiredAutoPlay = true;
     bool m_publishFrames = false;

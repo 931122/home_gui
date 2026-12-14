@@ -15,6 +15,16 @@ QString GlobalState::videoStreamUrl() const
     return m_videoStreamUrl;
 }
 
+QStringList GlobalState::standbyVideoStreamUrls() const
+{
+    return m_standbyVideoStreamUrls;
+}
+
+QString GlobalState::resolvedCameraStreamUrl(const QString &cameraUrl) const
+{
+    return m_resolvedCameraStreams.value(cameraUrl.trimmed());
+}
+
 bool GlobalState::onvifAvailable() const
 {
     return m_onvifAvailable;
@@ -105,6 +115,21 @@ bool GlobalState::ptzZoomAvailable() const
     return m_ptzZoomAvailable;
 }
 
+bool GlobalState::talkbackAvailable() const
+{
+    return m_talkbackAvailable;
+}
+
+bool GlobalState::talkbackActive() const
+{
+    return m_talkbackActive;
+}
+
+QString GlobalState::talkbackStatus() const
+{
+    return m_talkbackStatus;
+}
+
 bool GlobalState::reducedEffects() const
 {
     return m_reducedEffects;
@@ -133,6 +158,29 @@ void GlobalState::setVideoStreamUrl(const QString &videoStreamUrl)
     }
     m_videoStreamUrl = videoStreamUrl;
     emit videoStreamUrlChanged();
+}
+
+void GlobalState::setStandbyVideoStreamUrls(const QStringList &urls)
+{
+    if (m_standbyVideoStreamUrls == urls) {
+        return;
+    }
+    m_standbyVideoStreamUrls = urls;
+    emit standbyVideoStreamUrlsChanged();
+}
+
+void GlobalState::setResolvedCameraStreamUrl(const QString &cameraUrl, const QString &streamUrl)
+{
+    const QString key = cameraUrl.trimmed();
+    const QString val = streamUrl.trimmed();
+    if (key.isEmpty() || val.isEmpty()) {
+        return;
+    }
+    if (m_resolvedCameraStreams.value(key) == val) {
+        return;
+    }
+    m_resolvedCameraStreams.insert(key, val);
+    emit resolvedCameraStreamsChanged();
 }
 
 void GlobalState::setOnvifAvailable(bool onvifAvailable)
@@ -295,6 +343,33 @@ void GlobalState::setPtzZoomAvailable(bool ptzZoomAvailable)
     }
     m_ptzZoomAvailable = ptzZoomAvailable;
     emit ptzZoomAvailableChanged();
+}
+
+void GlobalState::setTalkbackAvailable(bool available)
+{
+    if (m_talkbackAvailable == available) {
+        return;
+    }
+    m_talkbackAvailable = available;
+    emit talkbackStateChanged();
+}
+
+void GlobalState::setTalkbackActive(bool active)
+{
+    if (m_talkbackActive == active) {
+        return;
+    }
+    m_talkbackActive = active;
+    emit talkbackStateChanged();
+}
+
+void GlobalState::setTalkbackStatus(const QString &status)
+{
+    if (m_talkbackStatus == status) {
+        return;
+    }
+    m_talkbackStatus = status;
+    emit talkbackStateChanged();
 }
 
 void GlobalState::setReducedEffects(bool reducedEffects)

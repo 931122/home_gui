@@ -54,6 +54,8 @@ VideoItem::VideoItem(QQuickItem *parent)
             this, &VideoItem::framePresentedChanged);
     connect(m_player, &VideoPlayer::activeDecoderChanged,
             this, &VideoItem::activeDecoderChanged);
+    connect(m_player, &VideoPlayer::hasAudioChanged,
+            this, &VideoItem::hasAudioChanged);
     connect(&m_resizeRestartTimer, &QTimer::timeout, this, [this]() {
         if (m_desiredAutoPlay && isPlaybackAllowedByWindow() && !m_player->source().isEmpty()) {
             play();
@@ -210,13 +212,60 @@ void VideoItem::setUseSharedFrame(bool useSharedFrame)
         return;
     }
     m_useSharedFrame = useSharedFrame;
+    if (m_useSharedFrame) {
+        m_player->setStandbySources({});
+    }
     syncPlaybackState();
     emit useSharedFrameChanged();
+}
+
+QStringList VideoItem::standbySources() const
+{
+    return m_standbySources;
+}
+
+void VideoItem::setStandbySources(const QStringList &sources)
+{
+    if (m_standbySources == sources) {
+        return;
+    }
+    m_standbySources = sources;
+    if (!m_useSharedFrame) {
+        QList<QUrl> urls;
+        urls.reserve(sources.size());
+        for (const QString &s : sources) {
+            const QUrl u = QUrl::fromUserInput(s.trimmed());
+            if (u.isValid() && !u.isEmpty()) {
+                urls.append(u);
+            }
+        }
+        m_player->setStandbySources(urls);
+    }
+    emit standbySourcesChanged();
 }
 
 bool VideoItem::framePresented() const
 {
     return m_player->framePresented();
+}
+
+bool VideoItem::audioMuted() const
+{
+    return m_player->audioMuted();
+}
+
+void VideoItem::setAudioMuted(bool muted)
+{
+    if (m_player->audioMuted() == muted) {
+        return;
+    }
+    m_player->setAudioMuted(muted);
+    emit audioMutedChanged();
+}
+
+bool VideoItem::hasAudio() const
+{
+    return m_player->hasAudio();
 }
 
 QSGNode *VideoItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)

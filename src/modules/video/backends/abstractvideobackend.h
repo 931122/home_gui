@@ -1,8 +1,9 @@
 #ifndef ABSTRACTVIDEOBACKEND_H
 #define ABSTRACTVIDEOBACKEND_H
 
-#include <QObject>
 #include <QImage>
+#include <QList>
+#include <QObject>
 #include <QSize>
 #include <QUrl>
 
@@ -23,6 +24,8 @@ public slots:
     virtual void stop() = 0;
     virtual void setNetworkOnline(bool online) = 0;
     virtual void setTargetSize(const QSize &targetSize) { Q_UNUSED(targetSize); }
+    virtual void setStandbySources(const QList<QUrl> &sources) { Q_UNUSED(sources); }
+    virtual void setAudioMuted(bool muted) { Q_UNUSED(muted); }
 
 signals:
     void frameReady(const QImage &image);
@@ -31,6 +34,7 @@ signals:
     void framePresentedChanged(bool framePresented);
     void finished(bool retryable);
     void decoderChanged(const QString &decoderName);
+    void hasAudioChanged(bool hasAudio);
 };
 
 #endif

@@ -32,6 +32,8 @@ public:
     int currentCameraIndex() const;
     // 以下接口供前端控制视频相关能力。
     void moveVideoPtz(const QString &direction);
+    void toggleVideoTalkback();
+    void stopVideoTalkback();
     void selectCamera(const VideoConfig &videoConfig);
     void triggerHomeAssistantAction(const QString &actionName);
     void callHomeAssistantActionService(const QString &actionName, const QString &service);

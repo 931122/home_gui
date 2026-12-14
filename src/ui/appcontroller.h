@@ -251,6 +251,8 @@ public slots:
     void startDeferredServices();
     void onConfigReloaded(const AppConfig &config);
     void movePtz(const QString &direction);
+    void toggleCameraTalkback();
+    void stopCameraTalkback();
     void selectCamera(int index);
     void selectRelativeCamera(int offset);
     void selectOnvifProfile(const QString &profile);

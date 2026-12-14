@@ -11,6 +11,7 @@ Rectangle {
     property int cardRadius: dp(14)
     property bool fullscreen: false
     property bool isPortrait: false
+    property bool audioMuted: true
 
     signal fullscreenToggleRequested()
     signal cameraSwipeRequested(int offset)
@@ -30,6 +31,13 @@ Rectangle {
         anchors.margins: fullscreen ? 0 : 1
         active: appController.videoEnabled
         source: "qrc:/qml/VideoSurface.qml"
+    }
+
+    Binding {
+        target: videoLoader.item
+        property: "audioMuted"
+        value: panel.audioMuted
+        when: videoLoader.status === Loader.Ready && videoLoader.item !== null
     }
 
     MouseArea {
@@ -127,6 +135,222 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: -panel.dp(6)
             onClicked: panel.fullscreenToggleRequested()
+        }
+    }
+
+    // 左下角音视频交互按钮组（扬声器监听 + 麦克风语音对讲）
+    Row {
+        id: mediaActionRow
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: panel.dp(14)
+        spacing: panel.dp(8)
+        z: 900
+
+        // 摄像头声音开关（默认静音，仅在当前视频流含音轨且平台支持音频输出时显示）
+        Rectangle {
+            id: audioToggleBtn
+            width: panel.dp(36)
+            height: panel.dp(36)
+            radius: panel.dp(10)
+            visible: videoLoader.status === Loader.Ready && videoLoader.item !== null && videoLoader.item.hasAudio
+            color: !panel.audioMuted
+                   ? (audioToggleArea.pressed ? Qt.rgba(0.14, 0.56, 0.92, 0.88) : Qt.rgba(0.10, 0.44, 0.78, 0.80))
+                   : (audioToggleArea.pressed ? Qt.rgba(0.16, 0.22, 0.30, 0.92) : Qt.rgba(0.06, 0.11, 0.17, 0.82))
+            border.color: !panel.audioMuted ? Qt.rgba(0.45, 0.84, 1.0, 0.65) : Qt.rgba(1.0, 1.0, 1.0, 0.18)
+            border.width: 1
+            scale: audioToggleArea.pressed ? 0.90 : 1.0
+
+            Behavior on scale { NumberAnimation { duration: 80 } }
+
+            Canvas {
+                id: speakerCanvas
+                anchors.centerIn: parent
+                width: panel.dp(18)
+                height: panel.dp(18)
+                readonly property bool mutedState: panel.audioMuted
+                readonly property color iconColor: !mutedState ? "#ffffff" : "#c8d9e6"
+                onMutedStateChanged: requestPaint()
+                onIconColorChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var w = width
+                    var h = height
+                    ctx.fillStyle = iconColor
+                    ctx.strokeStyle = iconColor
+                    ctx.lineWidth = Math.max(1.5, w * 0.10)
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+
+                    // 扬声器主体
+                    ctx.beginPath()
+                    ctx.moveTo(w * 0.12, h * 0.37)
+                    ctx.lineTo(w * 0.34, h * 0.37)
+                    ctx.lineTo(w * 0.56, h * 0.18)
+                    ctx.lineTo(w * 0.56, h * 0.82)
+                    ctx.lineTo(w * 0.34, h * 0.63)
+                    ctx.lineTo(w * 0.12, h * 0.63)
+                    ctx.closePath()
+                    ctx.fill()
+
+                    if (!mutedState) {
+                        // 声波弧线
+                        ctx.beginPath()
+                        ctx.arc(w * 0.56, h * 0.50, w * 0.18, -Math.PI * 0.32, Math.PI * 0.32)
+                        ctx.stroke()
+                        ctx.beginPath()
+                        ctx.arc(w * 0.56, h * 0.50, w * 0.33, -Math.PI * 0.36, Math.PI * 0.36)
+                        ctx.stroke()
+                    } else {
+                        // 静音叉号
+                        ctx.beginPath()
+                        ctx.moveTo(w * 0.69, h * 0.36)
+                        ctx.lineTo(w * 0.90, h * 0.64)
+                        ctx.moveTo(w * 0.90, h * 0.36)
+                        ctx.lineTo(w * 0.69, h * 0.64)
+                        ctx.stroke()
+                    }
+                }
+            }
+
+            MouseArea {
+                id: audioToggleArea
+                anchors.fill: parent
+                anchors.margins: -panel.dp(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: panel.audioMuted = !panel.audioMuted
+            }
+        }
+
+        // 摄像头语音对讲开关（仅在检测到 RTSP Backchannel 或 TP-Link MULTITRANS 对讲能力时显示）
+        Rectangle {
+            id: talkbackToggleBtn
+            width: panel.dp(36)
+            height: panel.dp(36)
+            radius: panel.dp(10)
+            visible: globalState.talkbackAvailable
+            color: globalState.talkbackActive
+                   ? (talkbackArea.pressed ? Qt.rgba(0.96, 0.28, 0.32, 0.94) : Qt.rgba(0.86, 0.20, 0.24, 0.86))
+                   : (talkbackArea.pressed ? Qt.rgba(0.16, 0.22, 0.30, 0.92) : Qt.rgba(0.06, 0.11, 0.17, 0.82))
+            border.color: globalState.talkbackActive ? Qt.rgba(1.0, 0.65, 0.65, 0.85) : Qt.rgba(1.0, 1.0, 1.0, 0.18)
+            border.width: 1
+            scale: talkbackArea.pressed ? 0.90 : 1.0
+
+            Behavior on scale { NumberAnimation { duration: 80 } }
+
+            Canvas {
+                id: micCanvas
+                anchors.centerIn: parent
+                width: panel.dp(18)
+                height: panel.dp(18)
+                readonly property bool talkingState: globalState.talkbackActive
+                readonly property color iconColor: talkingState ? "#ffffff" : "#c8d9e6"
+                onTalkingStateChanged: requestPaint()
+                onIconColorChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var w = width
+                    var h = height
+                    ctx.fillStyle = iconColor
+                    ctx.strokeStyle = iconColor
+                    ctx.lineWidth = Math.max(1.5, w * 0.10)
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+
+                    // 麦克风拾音头胶囊
+                    var cx = w * 0.50
+                    var r = w * 0.16
+                    ctx.beginPath()
+                    ctx.arc(cx, h * 0.26, r, Math.PI, 0)
+                    ctx.lineTo(cx + r, h * 0.50)
+                    ctx.arc(cx, h * 0.50, r, 0, Math.PI)
+                    ctx.closePath()
+                    ctx.fill()
+
+                    // U 型托架
+                    ctx.beginPath()
+                    ctx.arc(cx, h * 0.49, w * 0.30, 0.08 * Math.PI, 0.92 * Math.PI)
+                    ctx.stroke()
+
+                    // 底座立柱与横脚
+                    ctx.beginPath()
+                    ctx.moveTo(cx, h * 0.78)
+                    ctx.lineTo(cx, h * 0.91)
+                    ctx.moveTo(w * 0.34, h * 0.91)
+                    ctx.lineTo(w * 0.66, h * 0.91)
+                    ctx.stroke()
+                }
+            }
+
+            MouseArea {
+                id: talkbackArea
+                anchors.fill: parent
+                anchors.margins: -panel.dp(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: appController.toggleCameraTalkback()
+            }
+        }
+
+        // 对讲状态悬浮胶囊
+        Rectangle {
+            id: talkbackStatusPill
+            anchors.verticalCenter: parent.verticalCenter
+            height: panel.dp(28)
+            width: talkbackStatusRow.implicitWidth + panel.dp(18)
+            radius: panel.dp(14)
+            visible: globalState.talkbackActive
+            color: Qt.rgba(0.14, 0.06, 0.08, 0.82)
+            border.color: Qt.rgba(1.0, 0.48, 0.52, 0.55)
+            border.width: 1
+
+            Row {
+                id: talkbackStatusRow
+                anchors.centerIn: parent
+                spacing: panel.dp(6)
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: panel.dp(7)
+                    height: panel.dp(7)
+                    radius: width / 2
+                    color: "#ff4d57"
+
+                    SequentialAnimation on opacity {
+                        running: globalState.talkbackActive
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 1.0; to: 0.28; duration: 600 }
+                        NumberAnimation { from: 0.28; to: 1.0; duration: 600 }
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: globalState.talkbackStatus.length > 0 ? globalState.talkbackStatus : qsTr("语音对讲中...")
+                    color: "#ffffff"
+                    font.pixelSize: panel.fs(11)
+                    font.bold: true
+                }
+            }
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible && globalState.talkbackActive) {
+            appController.stopCameraTalkback()
+        }
+    }
+
+    Connections {
+        target: panel.Window.window
+        ignoreUnknownSignals: true
+        function onVisibilityChanged(visibility) {
+            if ((visibility === Window.Hidden || visibility === Window.Minimized) && globalState.talkbackActive) {
+                appController.stopCameraTalkback()
+            }
         }
     }
 

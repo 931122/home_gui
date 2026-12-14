@@ -176,6 +176,11 @@ ApplicationWindow {
         sequence: "Escape"
         onActivated: root.closeTopPopup()
     }
+    Shortcut {
+        sequence: StandardKey.Close
+        context: Qt.ApplicationShortcut
+        onActivated: root.close()
+    }
 
     function openCalendarPopup() {
         calendarLoader.active = true

@@ -288,7 +288,7 @@ Popup {
                         anchors.centerIn: parent
                         width: parent.width - cameraDelegate.dp(16)
                         text: !cameraDelegate.previewConfigured
-                              ? qsTr("画面未配置")
+                              ? (modelData.hasUrl ? qsTr("正在解析预览...") : qsTr("画面未配置"))
                               : (!cameraDelegate.useSharedPreview && !previewVideo.framePresented
                                  ? qsTr("正在加载预览...")
                                  : "")

@@ -125,6 +125,7 @@ qt_add_executable(home_gui
     src/core/tstranslator.cpp
     src/modules/video/videomodule.cpp
     src/modules/video/onvifclient.cpp
+    src/modules/video/cameratalkbackclient.cpp
     src/modules/video/backends/abstractvideobackend.cpp
     src/modules/video/backends/gstreamervideobackend.cpp
     src/modules/video/backends/libavvideobackend.cpp

@@ -19,6 +19,17 @@
 #include "backends/ivoipbackend.h"
 #include "backends/voipbackendfactory.h"
 
+namespace {
+
+void setManualCookieHeader(QNetworkRequest &request, const QByteArray &cookieHeader)
+{
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setRawHeader("Cookie", cookieHeader);
+}
+
+} // namespace
+
 IntercomModule *IntercomModule::s_instance = nullptr;
 
 IntercomModule *IntercomModule::instance()
@@ -636,7 +647,7 @@ void IntercomModule::sendPendingAudio(const QString &roomId, const QString &room
         request.setRawHeader("Authorization", authHeader.toUtf8());
     }
     const QString cookieHeader = QStringLiteral("serviceToken=%1; userId=%2").arg(m_config.serviceToken, m_config.userId);
-    request.setRawHeader("Cookie", cookieHeader.toUtf8());
+    setManualCookieHeader(request, cookieHeader.toUtf8());
     request.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14 Device/HomeGui");
 
     QNetworkReply *reply = m_networkManager.post(request, multiPart);
@@ -883,6 +894,10 @@ void IntercomModule::applyLoginTokens(const QString &userId, const QString &sid,
     }
 
     if (cleanSid == QStringLiteral("micoapi")) {
+        if (m_pendingDialogueRetry) {
+            m_pendingDialogueRetry = false;
+            fetchXiaoaiDialogue(m_lastDialogueDeviceId, m_lastDialogueHardware, m_lastDialogueTimestamp, m_dialogueAppend);
+        }
         if (m_config.serviceToken.isEmpty() && !m_config.passToken.isEmpty() && !m_config.userId.isEmpty()) {
             exchangeTokenWithPassToken(QStringLiteral("ai-service"));
         }
@@ -1714,16 +1729,28 @@ void IntercomModule::exchangeTokenWithPassToken(const QString &sid)
     const QUrl url(QStringLiteral("https://account.xiaomi.com/pass/serviceLogin?sid=%1&_json=true")
                        .arg(QString::fromUtf8(QUrl::toPercentEncoding(cleanSid))));
     QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
     request.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
-    request.setRawHeader("Cookie", QStringLiteral("userId=%1; passToken=%2").arg(userId, passToken).toUtf8());
+    setManualCookieHeader(request, QStringLiteral("userId=%1; passToken=%2").arg(userId, passToken).toUtf8());
+
+    auto notifyDialogueRetryFailure = [this, cleanSid](const QString &msg) {
+        if (cleanSid == QStringLiteral("micoapi") && m_pendingDialogueRetry) {
+            m_pendingDialogueRetry = false;
+            if (globalState()) {
+                globalState()->setXiaoaiDialogueLoading(false);
+                globalState()->setXiaoaiDialogueError(msg);
+            }
+        }
+    };
 
     qInfo() << "[IntercomModule] Exchanging token via passToken for sid=" << cleanSid;
     QNetworkReply *reply = m_networkManager.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, cleanSid, userId]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cleanSid, userId, notifyDialogueRetryFailure]() {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             m_pendingTokenExchanges.remove(cleanSid);
             qWarning() << "[IntercomModule] passToken exchange step1 error sid=" << cleanSid << reply->errorString();
+            notifyDialogueRetryFailure(tr("刷新登录凭证失败: %1").arg(reply->errorString()));
             if (m_qrLoggingIn) {
                 m_qrLoggingIn = false;
                 if (globalState()) {
@@ -1743,6 +1770,7 @@ void IntercomModule::exchangeTokenWithPassToken(const QString &sid)
         if (!doc.isObject()) {
             m_pendingTokenExchanges.remove(cleanSid);
             qWarning() << "[IntercomModule] passToken exchange invalid JSON sid=" << cleanSid;
+            notifyDialogueRetryFailure(tr("登录凭证已过期，请重新登录小米账号"));
             if (m_qrLoggingIn) {
                 m_qrLoggingIn = false;
                 if (globalState()) {
@@ -1783,10 +1811,13 @@ void IntercomModule::exchangeTokenWithPassToken(const QString &sid)
             qInfo() << "[IntercomModule] passToken exchange following location:" << (stsUrl != location ? "signed with clientSign" : "unsigned")
                     << "host=" << QUrl(stsUrl).host();
             QNetworkRequest locReq{QUrl(stsUrl)};
+            locReq.setTransferTimeout(15000);
             locReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+            locReq.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+            locReq.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
             locReq.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
             QNetworkReply *locReply = m_networkManager.get(locReq);
-            connect(locReply, &QNetworkReply::finished, this, [this, locReply, cleanSid, resolvedUserId, freshPassToken]() {
+            connect(locReply, &QNetworkReply::finished, this, [this, locReply, cleanSid, resolvedUserId, freshPassToken, notifyDialogueRetryFailure]() {
                 locReply->deleteLater();
                 m_pendingTokenExchanges.remove(cleanSid);
                 const QString token = extractServiceToken(locReply, cleanSid);
@@ -1805,6 +1836,7 @@ void IntercomModule::exchangeTokenWithPassToken(const QString &sid)
                 } else {
                     qWarning() << "[IntercomModule] passToken exchange location yielded empty token sid=" << cleanSid
                                << "http=" << locReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    notifyDialogueRetryFailure(tr("登录凭证已过期，请重新登录小米账号"));
                     if (m_qrLoggingIn) {
                         m_qrLoggingIn = false;
                         if (globalState()) {
@@ -1820,6 +1852,7 @@ void IntercomModule::exchangeTokenWithPassToken(const QString &sid)
 
         m_pendingTokenExchanges.remove(cleanSid);
         qWarning() << "[IntercomModule] passToken exchange rejected sid=" << cleanSid << "code=" << code;
+        notifyDialogueRetryFailure(tr("登录凭证已过期，请重新登录小米账号"));
         if (m_qrLoggingIn) {
             m_qrLoggingIn = false;
             if (globalState()) {
@@ -2382,7 +2415,7 @@ void IntercomModule::fetchRooms()
             req.setRawHeader("Authorization", authHeader.toUtf8());
         }
         const QString cookieHeader = QStringLiteral("serviceToken=%1; userId=%2").arg(effectiveToken, m_config.userId);
-        req.setRawHeader("Cookie", cookieHeader.toUtf8());
+        setManualCookieHeader(req, cookieHeader.toUtf8());
         req.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
         QNetworkReply *reply = m_networkManager.get(req);
@@ -2398,7 +2431,7 @@ void IntercomModule::fetchRooms()
         req.setRawHeader("Authorization", authHeader.toUtf8());
     }
     const QString cookieHeader = QStringLiteral("serviceToken=%1; userId=%2").arg(effectiveToken, m_config.userId);
-    req.setRawHeader("Cookie", cookieHeader.toUtf8());
+    setManualCookieHeader(req, cookieHeader.toUtf8());
     req.setRawHeader("User-Agent", "MIAI/7.13.34 Android/14");
 
     QNetworkReply *reply = m_networkManager.get(req);
@@ -2415,8 +2448,9 @@ void IntercomModule::fetchMinaDeviceRooms(const QString &token)
     qInfo() << "[IntercomModule] Fetching Mina device list for speaker rooms...";
     const QUrl url(QStringLiteral("https://api2.mina.mi.com/admin/v2/device_list?master=1"));
     QNetworkRequest req(url);
+    req.setTransferTimeout(15000);
     const QString cookieHeader = QStringLiteral("serviceToken=%1; userId=%2").arg(token, userId);
-    req.setRawHeader("Cookie", cookieHeader.toUtf8());
+    setManualCookieHeader(req, cookieHeader.toUtf8());
     req.setRawHeader("User-Agent", "MISoundBox/2.4.45 (Linux; U; Android 14; zh_CN; MI 8) Mobile");
 
     QNetworkReply *reply = m_networkManager.get(req);
@@ -2816,13 +2850,14 @@ void IntercomModule::fetchVoipContacts()
     qInfo() << "[IntercomModule] Fetching VoIP contacts...";
     QUrl url(QStringLiteral("https://voip.mina.xiaoaisound.com/voip/proxy"));
     QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json;charset=UTF-8"));
     request.setRawHeader("User-Agent", "MISoundBox/2.4.45 (Linux; U; Android 14; zh_CN; MI 8) Mobile");
 
     const QString cookie = QStringLiteral("userId=%1; serviceToken=%2")
                                .arg(m_config.userId)
                                .arg(token);
-    request.setRawHeader("Cookie", cookie.toUtf8());
+    setManualCookieHeader(request, cookie.toUtf8());
 
     QJsonObject rootObj;
     rootObj.insert(QStringLiteral("path"), QStringLiteral("/inner/speaker/api/v1/user/contacts"));
@@ -2849,6 +2884,8 @@ void IntercomModule::handleVoipContactsReply()
         }
         return;
     }
+
+    m_retriedVoip401 = false;
 
     const QByteArray payload = reply->readAll();
     qInfo() << "[IntercomModule] VoIP contacts reply length:" << payload.length();
@@ -2933,6 +2970,10 @@ void IntercomModule::fetchXiaoaiDialogue(const QString &deviceId, const QString 
         devId = m_config.deviceId.trimmed();
     }
 
+    m_lastDialogueDeviceId = devId;
+    m_lastDialogueHardware = hw;
+    m_lastDialogueTimestamp = timestamp;
+
     const qint64 queryTs = (timestamp > 0) ? timestamp : QDateTime::currentMSecsSinceEpoch();
 
     QUrl url(QStringLiteral("https://userprofile.mina.mi.com/device_profile/v2/conversation"));
@@ -2944,12 +2985,13 @@ void IntercomModule::fetchXiaoaiDialogue(const QString &deviceId, const QString 
     url.setQuery(query);
 
     QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
     request.setRawHeader("User-Agent", "MISoundBox/2.4.45 (Linux; U; Android 14; zh_CN; MI 8) Mobile");
     const QString cookie = QStringLiteral("userId=%1; serviceToken=%2; deviceId=%3")
                                .arg(m_config.userId)
                                .arg(token)
                                .arg(devId);
-    request.setRawHeader("Cookie", cookie.toUtf8());
+    setManualCookieHeader(request, cookie.toUtf8());
 
     qInfo() << "[IntercomModule] Fetching XiaoAi dialogue for hardware:" << hw << "deviceId:" << devId << "timestamp:" << queryTs;
 
@@ -2963,21 +3005,40 @@ void IntercomModule::handleXiaoaiDialogueReply()
     if (!reply) return;
     reply->deleteLater();
 
-    if (globalState()) {
-        globalState()->setXiaoaiDialogueLoading(false);
-    }
-
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError) {
         qWarning() << "[IntercomModule] Fetch XiaoAi dialogue network error:" << httpStatus << reply->errorString();
+        if (httpStatus == 401 && !m_config.userId.trimmed().isEmpty() && !m_config.passToken.trimmed().isEmpty()) {
+            if (m_pendingTokenExchanges.contains(QStringLiteral("micoapi"))) {
+                m_pendingDialogueRetry = true;
+                if (globalState()) {
+                    globalState()->setXiaoaiDialogueLoading(true);
+                    globalState()->setXiaoaiDialogueError(QString());
+                }
+                return;
+            }
+            if (!m_retriedVoip401) {
+                m_retriedVoip401 = true;
+                m_pendingDialogueRetry = true;
+                if (globalState()) {
+                    globalState()->setXiaoaiDialogueLoading(true);
+                    globalState()->setXiaoaiDialogueError(QString());
+                }
+                exchangeTokenWithPassToken(QStringLiteral("micoapi"));
+                return;
+            }
+        }
         if (globalState()) {
+            globalState()->setXiaoaiDialogueLoading(false);
             globalState()->setXiaoaiDialogueError(tr("网络错误 (%1): %2").arg(httpStatus).arg(reply->errorString()));
         }
-        if (httpStatus == 401 && !m_retriedVoip401 && !m_config.userId.trimmed().isEmpty() && !m_config.passToken.trimmed().isEmpty()) {
-            m_retriedVoip401 = true;
-            exchangeTokenWithPassToken(QStringLiteral("micoapi"));
-        }
         return;
+    }
+
+    m_retriedVoip401 = false;
+    m_pendingDialogueRetry = false;
+    if (globalState()) {
+        globalState()->setXiaoaiDialogueLoading(false);
     }
 
     const QByteArray payload = reply->readAll();
@@ -3273,9 +3334,10 @@ void IntercomModule::notifyMiLinkEnable(const QString &uid)
 
     for (const auto &url : urls) {
         QNetworkRequest request(url);
+        request.setTransferTimeout(15000);
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
         request.setRawHeader("User-Agent", "MISoundBox/2.4.45 (Linux; U; Android 14; zh_CN; MI 8) Mobile");
-        request.setRawHeader("Cookie", cookie.toUtf8());
+        setManualCookieHeader(request, cookie.toUtf8());
 
         QNetworkReply *reply = m_networkManager.post(request, body);
         connect(reply, &QNetworkReply::finished, this, [reply, url]() {

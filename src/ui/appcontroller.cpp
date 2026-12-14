@@ -104,6 +104,9 @@ AppController::AppController(ConfigManager *configManager,
                 setFramebufferBlank(isOff);
                 if (isOff) {
                     m_clockTimer.stop();
+                    if (m_moduleManager) {
+                        m_moduleManager->stopVideoTalkback();
+                    }
                 } else {
                     updateTimeText();
                     m_clockTimer.start();
@@ -270,6 +273,10 @@ AppController::AppController(ConfigManager *configManager,
             this, [this]() {
                 refreshVideoUi(m_configManager->config());
             });
+    connect(m_globalState, &GlobalState::resolvedCameraStreamsChanged,
+            this, [this]() {
+                resolveCameraPreviews(m_configManager->config());
+            });
     connect(m_globalState, &GlobalState::onvifProfileSwitchSupportedChanged,
             this, &AppController::videoSourceChanged);
     connect(m_globalState, &GlobalState::onvifCurrentProfileChanged,
@@ -277,7 +284,7 @@ AppController::AppController(ConfigManager *configManager,
     connect(&m_clockTimer, &QTimer::timeout,
             this, &AppController::updateTimeText);
     m_cameraSwitchGuardTimer.setSingleShot(true);
-    m_cameraSwitchGuardTimer.setInterval(1200);
+    m_cameraSwitchGuardTimer.setInterval(150);
     m_networkMonitorTimer.setInterval(5000);
     connect(&m_networkMonitorTimer, &QTimer::timeout, this, [this]() {
         handleNetworkOnlineStateChanged(detectNetworkOnline());
@@ -629,6 +636,16 @@ void AppController::setVideoBottomCardMode(const QString &mode)
 void AppController::movePtz(const QString &direction)
 {
     m_moduleManager->moveVideoPtz(direction);
+}
+
+void AppController::toggleCameraTalkback()
+{
+    m_moduleManager->toggleVideoTalkback();
+}
+
+void AppController::stopCameraTalkback()
+{
+    m_moduleManager->stopVideoTalkback();
 }
 
 void AppController::selectCamera(int index)
@@ -1063,11 +1080,18 @@ void AppController::resolveCameraPreviews(const AppConfig &config)
         QVariantMap model;
         model.insert(QStringLiteral("name"), camera.cameraName);
         QUrl source = buildVideoSourceUrl(camera);
+        if (source.isEmpty()) {
+            const QString resolved = m_globalState->resolvedCameraStreamUrl(camera.url);
+            if (!resolved.isEmpty()) {
+                source = QUrl::fromUserInput(resolved);
+            }
+        }
         if (source.isEmpty() && index == activeIndex) {
             source = m_videoSource;
         }
         const bool useSharedFrame = index == activeIndex && !source.isEmpty();
         model.insert(QStringLiteral("source"), source);
+        model.insert(QStringLiteral("hasUrl"), !camera.url.trimmed().isEmpty());
         model.insert(QStringLiteral("shared"), useSharedFrame);
         model.insert(QStringLiteral("sharedKey"), useSharedFrame ? source.toString() : QString());
         model.insert(QStringLiteral("backend"),

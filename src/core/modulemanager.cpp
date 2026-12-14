@@ -72,6 +72,21 @@ void ModuleManager::moveVideoPtz(const QString &direction)
     }
 }
 
+void ModuleManager::toggleVideoTalkback()
+{
+    ensureModules();
+    if (m_videoModule != nullptr) {
+        m_videoModule->toggleTalkback();
+    }
+}
+
+void ModuleManager::stopVideoTalkback()
+{
+    if (m_videoModule != nullptr) {
+        m_videoModule->stopTalkback();
+    }
+}
+
 void ModuleManager::selectCamera(const VideoConfig &videoConfig)
 {
     ensureModules();
@@ -85,9 +100,7 @@ void ModuleManager::selectCamera(const VideoConfig &videoConfig)
     m_activeCameraName = videoConfig.cameraName;
     m_activeCameraUrl = videoConfig.url;
     applyPlatformState(effectiveConfig);
-    m_videoModule->stop();
-    m_videoModule->applyConfig(effectiveConfig);
-    m_videoModule->start();
+    m_videoModule->switchConfig(videoConfig);
     emit activeCameraChanged(activeCameraIndex(effectiveConfig));
 }
 

@@ -1,8 +1,9 @@
 #ifndef VIDEOPLAYER_H
 #define VIDEOPLAYER_H
 
-#include <QObject>
 #include <QImage>
+#include <QList>
+#include <QObject>
 #include <QTimer>
 #include <QUrl>
 
@@ -35,11 +36,15 @@ public:
 
     bool framePresented() const;
     QString activeDecoder() const;
+    bool audioMuted() const;
+    void setAudioMuted(bool muted);
+    bool hasAudio() const;
 
 public slots:
     void play(const QSize &targetSize);
     void stop();
     void setTargetSize(const QSize &targetSize);
+    void setStandbySources(const QList<QUrl> &sources);
 
 signals:
     void sourceChanged();
@@ -50,12 +55,15 @@ signals:
     void networkOnlineChanged();
     void framePresentedChanged();
     void frameReady(const QImage &image);
+    void audioMutedChanged();
+    void hasAudioChanged();
 
 private slots:
     void restartPlayback();
     void handleBackendFrame(const QImage &image);
     void handleBackendFinished(bool retryable);
     void handleBackendDecoderChanged(const QString &decoderName);
+    void setHasAudio(bool hasAudio);
 
 private:
     void ensureBackend();
@@ -69,7 +77,10 @@ private:
     bool m_autoPlay = true;
     bool m_networkOnline = true;
     bool m_framePresented = false;
+    bool m_audioMuted = true;
+    bool m_hasAudio = false;
     QSize m_targetSize = QSize(640, 360);
+    QList<QUrl> m_standbySources;
     QTimer m_restartTimer;
     AbstractVideoBackend *m_videoBackend = nullptr;
     bool m_stopRequested = true;

@@ -38,6 +38,7 @@ SOURCES += \
     src/modules/video/backends/gstreamervideobackend.cpp \
     src/modules/video/backends/libavvideobackend.cpp \
     src/modules/video/onvifclient.cpp \
+    src/modules/video/cameratalkbackclient.cpp \
     src/modules/video/videobackendfactory.cpp \
     src/modules/video/videomodule.cpp \
     src/modules/video/videoplayer.cpp \
@@ -66,6 +67,7 @@ HEADERS += \
     src/modules/video/backends/gstreamervideobackend.h \
     src/modules/video/backends/libavvideobackend.h \
     src/modules/video/onvifclient.h \
+    src/modules/video/cameratalkbackclient.h \
     src/modules/video/videobackendfactory.h \
     src/modules/video/videomodule.h \
     src/modules/video/videoplayer.h \

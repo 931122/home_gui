@@ -172,6 +172,10 @@ private:
     int m_oauth401RetryCount = 0;
     int m_qrSessionId = 0;
     bool m_dialogueAppend = false;
+    bool m_pendingDialogueRetry = false;
+    QString m_lastDialogueDeviceId;
+    QString m_lastDialogueHardware;
+    qint64 m_lastDialogueTimestamp = 0;
     QMap<QString, QString> m_roomNameToId;
     QMap<QString, QString> m_deviceToRoomMap;
     IVoipBackend *m_voipBackend = nullptr;
