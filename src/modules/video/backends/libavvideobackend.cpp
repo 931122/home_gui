@@ -1219,6 +1219,7 @@ void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampl
         m_audioSourceRate = sampleRate;
         m_audioSourceChannels = channels;
         m_audioSink = new QAudioSink(device, targetFmt, this);
+        m_audioSink->setVolume(1.0);
         // 控制约 160ms 的低延迟播放缓冲，避免音画漂移积压
         const int bytesPerSec = targetFmt.sampleRate() * targetFmt.channelCount() * static_cast<int>(sizeof(int16_t));
         m_audioSink->setBufferSize(qMax(4096, (bytesPerSec * 160) / 1000));
@@ -1232,13 +1233,38 @@ void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampl
                 << "ch -> sink=" << targetFmt.sampleRate() << "Hz/" << targetFmt.channelCount() << "ch";
     }
 
-    const QByteArray outPcm = resampleS16Interleaved(pcmData,
-                                                     sampleRate,
-                                                     channels,
-                                                     m_audioSinkFormat.sampleRate(),
-                                                     m_audioSinkFormat.channelCount());
+    QByteArray outPcm = resampleS16Interleaved(pcmData,
+                                               sampleRate,
+                                               channels,
+                                               m_audioSinkFormat.sampleRate(),
+                                               m_audioSinkFormat.channelCount());
     if (outPcm.isEmpty() || !m_audioIo || !m_audioSink) {
         return;
+    }
+
+    // 自适应音量增益 + 软限幅：提升摄像头拾音偏轻的下行音量，同时避免爆音
+    const int outSamples = outPcm.size() / static_cast<int>(sizeof(int16_t));
+    if (outSamples > 0) {
+        auto *pcm = reinterpret_cast<int16_t *>(outPcm.data());
+        int peak = 0;
+        for (int i = 0; i < outSamples; ++i) {
+            const int absVal = std::abs(static_cast<int>(pcm[i]));
+            if (absVal > peak) {
+                peak = absVal;
+            }
+        }
+        if (peak > 160 && peak < 22000) {
+            const double gain = qMin(2.4, 22000.0 / static_cast<double>(peak));
+            for (int i = 0; i < outSamples; ++i) {
+                double v = static_cast<double>(pcm[i]) * gain;
+                if (v > 28000.0) {
+                    v = 28000.0 + (v - 28000.0) / (1.0 + (v - 28000.0) / 4767.0);
+                } else if (v < -28000.0) {
+                    v = -28000.0 + (v + 28000.0) / (1.0 + (-v - 28000.0) / 4767.0);
+                }
+                pcm[i] = static_cast<int16_t>(std::clamp(std::lrint(v), -32768L, 32767L));
+            }
+        }
     }
 
     // 若缓冲区已满则丢弃多余片段，防止延迟越攒越大

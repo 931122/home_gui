@@ -9,6 +9,7 @@
 #include <QTcpSocket>
 #include <QUrlQuery>
 #include <QUuid>
+#include <QWaitCondition>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -615,6 +616,7 @@ TalkbackCapability parseBackchannelSdp(const QString &sdpText, const QString &ba
 struct TalkbackSharedQueue
 {
     QMutex mutex;
+    QWaitCondition cond;
     QByteArray pcmQueue;
 };
 
@@ -635,6 +637,10 @@ public:
     void requestStop()
     {
         m_stopRequested.store(true, std::memory_order_release);
+        if (m_sharedQueue) {
+            QMutexLocker locker(&m_sharedQueue->mutex);
+            m_sharedQueue->cond.wakeAll();
+        }
     }
 
 signals:
@@ -662,6 +668,8 @@ protected:
             emit failed(QObject::tr("连接摄像头对讲端口失败: %1").arg(socket.errorString()));
             return;
         }
+        // 禁用 TCP Nagle 算法，保证 20ms 小音频 RTP 包立即发出，消除 40~200ms 攒包卡顿
+        socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
 
         QString session;
         QString cachedAuth;
@@ -812,7 +820,15 @@ protected:
             framesPerPacket = opusEncoder.frameSize();
         }
         const int bytesPerPacket = framesPerPacket * channels * static_cast<int>(sizeof(int16_t));
-        const int packetDurationMs = qMax(10, (framesPerPacket * 1000) / sampleRate);
+
+        // 丢弃握手期间积压的旧采集数据，只保留最近 2 包（40ms），避免起播追帧引发抖动
+        if (m_sharedQueue) {
+            QMutexLocker locker(&m_sharedQueue->mutex);
+            const int initialKeep = bytesPerPacket * 2;
+            if (m_sharedQueue->pcmQueue.size() > initialKeep) {
+                m_sharedQueue->pcmQueue.remove(0, m_sharedQueue->pcmQueue.size() - initialKeep);
+            }
+        }
 
         emit connected();
 
@@ -820,10 +836,6 @@ protected:
         uint32_t rtpTimestamp = QRandomGenerator::global()->generate();
         const uint32_t rtpSsrc = QRandomGenerator::global()->generate();
         bool firstPacket = true;
-
-        QElapsedTimer paceTimer;
-        paceTimer.start();
-        qint64 nextSendMs = 0;
 
         while (!m_stopRequested.load(std::memory_order_acquire)) {
             if (socket.state() != QAbstractSocket::ConnectedState) {
@@ -839,6 +851,9 @@ protected:
             QByteArray pcmChunk;
             if (m_sharedQueue) {
                 QMutexLocker locker(&m_sharedQueue->mutex);
+                if (m_sharedQueue->pcmQueue.size() < bytesPerPacket && !m_stopRequested.load(std::memory_order_acquire)) {
+                    m_sharedQueue->cond.wait(&m_sharedQueue->mutex, 15);
+                }
                 if (m_sharedQueue->pcmQueue.size() >= bytesPerPacket) {
                     pcmChunk = m_sharedQueue->pcmQueue.left(bytesPerPacket);
                     m_sharedQueue->pcmQueue.remove(0, bytesPerPacket);
@@ -846,15 +861,8 @@ protected:
             }
 
             if (pcmChunk.isEmpty()) {
-                QThread::msleep(5);
                 continue;
             }
-
-            const qint64 nowMs = paceTimer.elapsed();
-            if (nextSendMs > nowMs) {
-                QThread::msleep(static_cast<unsigned long>(qMin<qint64>(nextSendMs - nowMs, packetDurationMs)));
-            }
-            nextSendMs = qMax(nowMs, nextSendMs) + packetDurationMs;
 
             QList<QByteArray> encodedPayloads;
             if (useOpus) {
@@ -902,7 +910,7 @@ protected:
                 ++rtpSeq;
                 rtpTimestamp += static_cast<uint32_t>(framesPerPacket);
 
-                if (socket.write(frame) != frame.size() || !socket.waitForBytesWritten(2000)) {
+                if (socket.write(frame) != frame.size()) {
                     if (!m_stopRequested.load(std::memory_order_acquire)) {
                         emit failed(QObject::tr("发送对讲音频失败"));
                     }
@@ -912,6 +920,17 @@ protected:
             }
             if (writeFailed) {
                 break;
+            }
+            // 仅当写缓冲积压较多时才等待刷出，避免每包同步等待引入阻塞抖动
+            if (socket.bytesToWrite() > 16384 && !socket.waitForBytesWritten(1000)) {
+                if (!m_stopRequested.load(std::memory_order_acquire)) {
+                    emit failed(QObject::tr("发送对讲音频超时"));
+                }
+                break;
+            }
+            // 一包写完后若未触发等待，显式 flush 促发 QTcpSocket 立即下发内核
+            if (socket.bytesToWrite() > 0) {
+                socket.flush();
             }
         }
 
@@ -1145,6 +1164,7 @@ bool CameraTalkbackClient::start(const TalkbackCapability &capability)
     m_capability = capability;
     m_targetRate = capability.sampleRate > 0 ? capability.sampleRate : 8000;
     m_targetChannels = capability.channels > 0 ? capability.channels : 1;
+    m_agcGain = 2.0;
     m_sharedQueue = std::make_shared<TalkbackSharedQueue>();
 
     if (!startMicCapture(m_targetRate, m_targetChannels)) {
@@ -1187,6 +1207,7 @@ void CameraTalkbackClient::stop()
     if (m_sharedQueue) {
         QMutexLocker locker(&m_sharedQueue->mutex);
         m_sharedQueue->pcmQueue.clear();
+        m_sharedQueue->cond.wakeAll();
         m_sharedQueue.reset();
     }
 
@@ -1237,6 +1258,7 @@ bool CameraTalkbackClient::startMicCapture(int targetRate, int targetChannels)
 
     m_micFormat = fmt;
     m_audioSource = new QAudioSource(defaultDevice, m_micFormat, this);
+    m_audioSource->setVolume(1.0);
     const int bytesPerSample = m_micFormat.bytesPerSample() > 0 ? m_micFormat.bytesPerSample() : 2;
     const int bytesPerSec = m_micFormat.sampleRate() * qMax(1, m_micFormat.channelCount()) * bytesPerSample;
     m_audioSource->setBufferSize(qMax(2048, (bytesPerSec * 80) / 1000));
@@ -1419,7 +1441,40 @@ void CameraTalkbackClient::enqueuePcm16(const int16_t *samples, int frameCount, 
         }
     }
 
-    const int maxQueueBytes = dstRate * dstCh * static_cast<int>(sizeof(int16_t)) / 5; // 最多缓冲 200ms，保证低延迟
+    // 平滑连续 AGC + 软限幅：避免每帧独立计算增益导致声音忽大忽小、听感卡顿
+    const int totalSamples = converted.size() / static_cast<int>(sizeof(int16_t));
+    if (totalSamples > 0) {
+        auto *pcm = reinterpret_cast<int16_t *>(converted.data());
+        int peak = 0;
+        for (int i = 0; i < totalSamples; ++i) {
+            const int absVal = std::abs(static_cast<int>(pcm[i]));
+            if (absVal > peak) {
+                peak = absVal;
+            }
+        }
+        double targetGain = m_agcGain;
+        if (peak > 150) {
+            targetGain = qBound(1.0, 21000.0 / static_cast<double>(peak), 3.5);
+        }
+        // 遇到突发大声快速衰减（attack 0.4），音量回落时缓慢恢复（release 0.08）
+        const double alpha = (targetGain < m_agcGain) ? 0.40 : 0.08;
+        m_agcGain = m_agcGain + alpha * (targetGain - m_agcGain);
+
+        for (int i = 0; i < totalSamples; ++i) {
+            double v = static_cast<double>(pcm[i]) * m_agcGain;
+            if (v > 28000.0) {
+                v = 28000.0 + (v - 28000.0) / (1.0 + (v - 28000.0) / 4767.0);
+            } else if (v < -28000.0) {
+                v = -28000.0 + (v + 28000.0) / (1.0 + (-v - 28000.0) / 4767.0);
+            }
+            pcm[i] = static_cast<int16_t>(std::clamp(std::lrint(v), -32768L, 32767L));
+        }
+    }
+
+    // 允许最多 600ms 正常抖动缓冲，避免偶然系统回调抖动被硬砍丢字；极端超限时保留最新 160ms
+    const int frameBytes = dstRate * dstCh * static_cast<int>(sizeof(int16_t));
+    const int maxQueueBytes = (frameBytes * 6) / 10;
+    const int trimKeepBytes = (frameBytes * 16) / 100;
     auto queue = m_sharedQueue;
     if (!queue) {
         return;
@@ -1427,8 +1482,9 @@ void CameraTalkbackClient::enqueuePcm16(const int16_t *samples, int frameCount, 
     QMutexLocker locker(&queue->mutex);
     queue->pcmQueue.append(converted);
     if (queue->pcmQueue.size() > maxQueueBytes) {
-        queue->pcmQueue.remove(0, queue->pcmQueue.size() - maxQueueBytes);
+        queue->pcmQueue.remove(0, queue->pcmQueue.size() - trimKeepBytes);
     }
+    queue->cond.wakeOne();
 }
 
 void CameraTalkbackClient::handleSenderConnected()

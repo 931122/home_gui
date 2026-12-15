@@ -17,7 +17,6 @@ Item {
         publishFrames: true
         standbySources: globalState.standbyVideoStreamUrls
         audioMuted: surfaceRoot.audioMuted
-                    || globalState.talkbackActive
                     || globalState.intercomRecording
                     || (typeof appController !== "undefined" && (appController.voipActive || appController.isScreenOff))
         autoPlay: appController.videoEnabled && !appController.isScreenOff

@@ -98,6 +98,7 @@ private:
     bool m_active = false;
     int m_targetRate = 8000;
     int m_targetChannels = 1;
+    double m_agcGain = 2.0;
 
     std::shared_ptr<TalkbackSharedQueue> m_sharedQueue;
     TalkbackSenderThread *m_senderThread = nullptr;

@@ -12,6 +12,7 @@ Rectangle {
     property bool fullscreen: false
     property bool isPortrait: false
     property bool audioMuted: true
+    property bool _autoUnmutedForTalkback: false
 
     signal fullscreenToggleRequested()
     signal cameraSwipeRequested(int offset)
@@ -220,7 +221,10 @@ Rectangle {
                 anchors.margins: -panel.dp(4)
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: panel.audioMuted = !panel.audioMuted
+                onClicked: {
+                    panel._autoUnmutedForTalkback = false
+                    panel.audioMuted = !panel.audioMuted
+                }
             }
         }
 
@@ -341,6 +345,21 @@ Rectangle {
     onVisibleChanged: {
         if (!visible && globalState.talkbackActive) {
             appController.stopCameraTalkback()
+        }
+    }
+
+    Connections {
+        target: globalState
+        function onTalkbackStateChanged() {
+            if (globalState.talkbackActive) {
+                if (panel.audioMuted) {
+                    panel._autoUnmutedForTalkback = true
+                    panel.audioMuted = false
+                }
+            } else if (panel._autoUnmutedForTalkback) {
+                panel._autoUnmutedForTalkback = false
+                panel.audioMuted = true
+            }
         }
     }
 
