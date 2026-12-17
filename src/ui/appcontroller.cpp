@@ -1068,32 +1068,56 @@ void AppController::updateHaActionNames(const AppConfig &config)
 
 void AppController::resolveCameraPreviews(const AppConfig &config)
 {
-    // 弹窗里的每个摄像头卡片独立预览。ONVIF 只复用当前已解析的流地址，避免后台批量探测。
+    // 弹窗里的每个摄像头卡片预览：
+    // 1. 桌面端已保活所有摄像头的待机流并每 2.5s 输出关键帧到共享帧池，直接走共享帧 0ms 秒开；
+    // 2. 移动端/嵌入式不运行待机流，当前摄像头走共享帧，其余摄像头优先走 ONVIF 辅流。
     QVariantList nextModels;
     const QList<VideoConfig> cameras = config.cameras.isEmpty()
             ? QList<VideoConfig>{config.video}
             : config.cameras;
     const int activeIndex = currentCameraIndex();
+#if !defined(HOME_GUI_CROSS_COMPILE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    const bool desktopStandbyEnabled = (cameras.size() > 1);
+#else
+    const bool desktopStandbyEnabled = false;
+#endif
 
     for (int index = 0; index < cameras.size(); ++index) {
         const VideoConfig &camera = cameras.at(index);
         QVariantMap model;
         model.insert(QStringLiteral("name"), camera.cameraName);
-        QUrl source = buildVideoSourceUrl(camera);
-        if (source.isEmpty()) {
-            const QString resolved = m_globalState->resolvedCameraStreamUrl(camera.url);
-            if (!resolved.isEmpty()) {
-                source = QUrl::fromUserInput(resolved);
+        QUrl mainSource = buildVideoSourceUrl(camera);
+        if (mainSource.isEmpty()) {
+            const QString resolvedMain = m_globalState->resolvedCameraStreamUrl(camera.url);
+            if (!resolvedMain.isEmpty()) {
+                mainSource = QUrl::fromUserInput(resolvedMain);
             }
         }
-        if (source.isEmpty() && index == activeIndex) {
-            source = m_videoSource;
+        if (mainSource.isEmpty() && index == activeIndex) {
+            mainSource = m_videoSource;
         }
-        const bool useSharedFrame = index == activeIndex && !source.isEmpty();
-        model.insert(QStringLiteral("source"), source);
+
+        QUrl previewSource = buildVideoSourceUrl(camera);
+        if (previewSource.isEmpty()) {
+            const QString resolvedPreview = (index != activeIndex)
+                    ? m_globalState->resolvedCameraPreviewUrl(camera.url)
+                    : QString();
+            const QString resolved = !resolvedPreview.isEmpty()
+                    ? resolvedPreview
+                    : mainSource.toString();
+            if (!resolved.isEmpty()) {
+                previewSource = QUrl::fromUserInput(resolved);
+            }
+        }
+        if (previewSource.isEmpty()) {
+            previewSource = mainSource;
+        }
+
+        const bool useSharedFrame = !mainSource.isEmpty() && (index == activeIndex || desktopStandbyEnabled);
+        model.insert(QStringLiteral("source"), previewSource);
         model.insert(QStringLiteral("hasUrl"), !camera.url.trimmed().isEmpty());
         model.insert(QStringLiteral("shared"), useSharedFrame);
-        model.insert(QStringLiteral("sharedKey"), useSharedFrame ? source.toString() : QString());
+        model.insert(QStringLiteral("sharedKey"), !mainSource.isEmpty() ? mainSource.toString() : QString());
         model.insert(QStringLiteral("backend"),
                      camera.backend.trimmed().isEmpty()
                      ? QStringLiteral("auto")

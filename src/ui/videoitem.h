@@ -25,6 +25,7 @@ class VideoItem : public QQuickItem
     Q_PROPERTY(QStringList standbySources READ standbySources WRITE setStandbySources NOTIFY standbySourcesChanged)
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
     Q_PROPERTY(bool hasAudio READ hasAudio NOTIFY hasAudioChanged)
+    Q_PROPERTY(bool hasSharedFrame READ hasSharedFrame NOTIFY hasSharedFrameChanged)
     Q_PROPERTY(bool framePresented READ framePresented NOTIFY framePresentedChanged)
     Q_PROPERTY(QString activeDecoder READ activeDecoder NOTIFY activeDecoderChanged)
 
@@ -64,6 +65,7 @@ public:
     bool hasAudio() const;
 
     bool framePresented() const;
+    bool hasSharedFrame() const;
     QString activeDecoder() const;
 
 signals:
@@ -79,6 +81,7 @@ signals:
     void standbySourcesChanged();
     void audioMutedChanged();
     void hasAudioChanged();
+    void hasSharedFrameChanged();
     void framePresentedChanged();
 
 public slots:
@@ -92,6 +95,7 @@ protected:
 
 private slots:
     void handleFrameReady(const QImage &image);
+    void handleStandbyFrameReady(const QString &sourceKey, const QImage &image);
     void refreshSharedFrame();
 
 private:

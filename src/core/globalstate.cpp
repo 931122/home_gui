@@ -25,6 +25,11 @@ QString GlobalState::resolvedCameraStreamUrl(const QString &cameraUrl) const
     return m_resolvedCameraStreams.value(cameraUrl.trimmed());
 }
 
+QString GlobalState::resolvedCameraPreviewUrl(const QString &cameraUrl) const
+{
+    return m_resolvedCameraPreviews.value(cameraUrl.trimmed());
+}
+
 bool GlobalState::onvifAvailable() const
 {
     return m_onvifAvailable;
@@ -180,6 +185,20 @@ void GlobalState::setResolvedCameraStreamUrl(const QString &cameraUrl, const QSt
         return;
     }
     m_resolvedCameraStreams.insert(key, val);
+    emit resolvedCameraStreamsChanged();
+}
+
+void GlobalState::setResolvedCameraPreviewUrl(const QString &cameraUrl, const QString &previewUrl)
+{
+    const QString key = cameraUrl.trimmed();
+    const QString val = previewUrl.trimmed();
+    if (key.isEmpty() || val.isEmpty()) {
+        return;
+    }
+    if (m_resolvedCameraPreviews.value(key) == val) {
+        return;
+    }
+    m_resolvedCameraPreviews.insert(key, val);
     emit resolvedCameraStreamsChanged();
 }
 

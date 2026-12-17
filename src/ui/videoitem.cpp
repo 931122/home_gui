@@ -50,6 +50,8 @@ VideoItem::VideoItem(QQuickItem *parent)
     m_sharedFrameTimer.setInterval(100);
     connect(m_player, &VideoPlayer::frameReady,
             this, &VideoItem::handleFrameReady);
+    connect(m_player, &VideoPlayer::standbyFrameReady,
+            this, &VideoItem::handleStandbyFrameReady);
     connect(m_player, &VideoPlayer::framePresentedChanged,
             this, &VideoItem::framePresentedChanged);
     connect(m_player, &VideoPlayer::activeDecoderChanged,
@@ -181,6 +183,7 @@ void VideoItem::setSharedFrameKey(const QString &sharedFrameKey)
     }
     m_sharedFrameKey = nextKey;
     emit sharedFrameKeyChanged();
+    emit hasSharedFrameChanged();
     if (m_useSharedFrame) {
         m_image = QImage();
         refreshSharedFrame();
@@ -246,7 +249,7 @@ void VideoItem::setStandbySources(const QStringList &sources)
 
 bool VideoItem::framePresented() const
 {
-    return m_player->framePresented();
+    return m_useSharedFrame ? !m_image.isNull() : m_player->framePresented();
 }
 
 bool VideoItem::audioMuted() const
@@ -353,19 +356,20 @@ void VideoItem::stop()
 {
     m_resizeRestartTimer.stop();
     if (m_useSharedFrame) {
+        const bool hadImage = !m_image.isNull();
         m_sharedFrameTimer.stop();
         m_image = QImage();
         m_imageDirty = true;
         update();
+        if (hadImage) {
+            emit framePresentedChanged();
+        }
         return;
     }
     m_player->stop();
     m_image = QImage();
     m_imageDirty = true;
     update();
-    if (m_publishFrames && !m_sharedFrameKey.isEmpty()) {
-        removeSharedFrame(m_sharedFrameKey);
-    }
 }
 
 void VideoItem::handleFrameReady(const QImage &image)
@@ -376,11 +380,39 @@ void VideoItem::handleFrameReady(const QImage &image)
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         if (nowMs - m_lastSharedInsertMs >= 500) { // 缩略图共享帧降频至 2fps，彻底消除每帧高频全局锁竞争
             m_lastSharedInsertMs = nowMs;
-            QMutexLocker locker(&sharedFramesMutex());
-            sharedFrames().insert(m_sharedFrameKey, m_image);
+            bool becameAvailable = false;
+            {
+                QMutexLocker locker(&sharedFramesMutex());
+                becameAvailable = !sharedFrames().contains(m_sharedFrameKey);
+                sharedFrames().insert(m_sharedFrameKey, m_image);
+            }
+            if (becameAvailable) {
+                emit hasSharedFrameChanged();
+            }
         }
     }
     update();
+}
+
+void VideoItem::handleStandbyFrameReady(const QString &sourceKey, const QImage &image)
+{
+    if (sourceKey.isEmpty() || image.isNull()) {
+        return;
+    }
+    {
+        QMutexLocker locker(&sharedFramesMutex());
+        sharedFrames().insert(sourceKey, image);
+    }
+    emit hasSharedFrameChanged();
+}
+
+bool VideoItem::hasSharedFrame() const
+{
+    if (m_sharedFrameKey.isEmpty()) {
+        return false;
+    }
+    QMutexLocker locker(&sharedFramesMutex());
+    return sharedFrames().contains(m_sharedFrameKey);
 }
 
 void VideoItem::refreshSharedFrame()
@@ -396,9 +428,13 @@ void VideoItem::refreshSharedFrame()
     }
 
     if (!sharedImage.isNull() && sharedImage.cacheKey() != m_image.cacheKey()) {
+        const bool wasNull = m_image.isNull();
         m_image = sharedImage;
         m_imageDirty = true;
         update();
+        if (wasNull) {
+            emit framePresentedChanged();
+        }
     }
 }
 

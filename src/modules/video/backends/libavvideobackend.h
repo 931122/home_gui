@@ -40,6 +40,7 @@ public:
 
 signals:
     void frameReady(const QImage &image);
+    void standbyFrameReady(const QString &sourceKey, const QImage &image);
     void audioPcmReady(const QByteArray &pcmData, int sampleRate, int channels);
     void hasAudioChanged(bool hasAudio);
     void statusTextChanged(const QString &statusText);

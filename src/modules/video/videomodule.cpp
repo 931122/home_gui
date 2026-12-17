@@ -117,6 +117,13 @@ void VideoWorker::applyResolvedOnvif(const OnvifStreamInfo &streamInfo, quint64 
     if (authUri.isValid() && !authUri.isEmpty()) {
         emit resolvedCameraStreamChanged(m_config.url.trimmed(), authUri.toString());
     }
+    const QUrl authPreviewUri = applyCameraCredentials(
+            streamInfo.previewStreamUri.isEmpty() ? streamInfo.streamUri : streamInfo.previewStreamUri,
+            m_config.username,
+            m_config.password);
+    if (authPreviewUri.isValid() && !authPreviewUri.isEmpty()) {
+        emit resolvedCameraPreviewChanged(m_config.url.trimmed(), authPreviewUri.toString());
+    }
     emit streamUriChanged(streamInfo.streamUri);
     emit onvifAvailabilityChanged(true);
     emit onvifProfileSwitchSupportedChanged(streamInfo.profileSwitchSupported);
@@ -277,6 +284,13 @@ void VideoWorker::prewarmOnvifCameras(const QList<VideoConfig> &cameras, quint64
             if (authUri.isValid() && !authUri.isEmpty()) {
                 emit resolvedCameraStreamChanged(cam.url.trimmed(), authUri.toString());
             }
+            const QUrl authPreviewUri = applyCameraCredentials(
+                    it->info.previewStreamUri.isEmpty() ? it->info.streamUri : it->info.previewStreamUri,
+                    cam.username,
+                    cam.password);
+            if (authPreviewUri.isValid() && !authPreviewUri.isEmpty()) {
+                emit resolvedCameraPreviewChanged(cam.url.trimmed(), authPreviewUri.toString());
+            }
             continue;
         }
         OnvifStreamInfo info;
@@ -289,6 +303,13 @@ void VideoWorker::prewarmOnvifCameras(const QList<VideoConfig> &cameras, quint64
             appendUniqueUrl(authUri);
             if (authUri.isValid() && !authUri.isEmpty()) {
                 emit resolvedCameraStreamChanged(cam.url.trimmed(), authUri.toString());
+            }
+            const QUrl authPreviewUri = applyCameraCredentials(
+                    info.previewStreamUri.isEmpty() ? info.streamUri : info.previewStreamUri,
+                    cam.username,
+                    cam.password);
+            if (authPreviewUri.isValid() && !authPreviewUri.isEmpty()) {
+                emit resolvedCameraPreviewChanged(cam.url.trimmed(), authPreviewUri.toString());
             }
             qInfo() << "[VideoWorker::prewarmOnvifCameras] Pre-cached ONVIF camera:" << cam.cameraName
                     << "zoom:" << info.ptzZoomAvailable;
@@ -440,6 +461,7 @@ VideoModule::VideoModule(GlobalState *globalState, QObject *parent)
     connect(m_worker, &VideoWorker::streamUriChanged, globalState, &GlobalState::setVideoStreamUrl);
     connect(m_worker, &VideoWorker::standbyStreamUrlsChanged, globalState, &GlobalState::setStandbyVideoStreamUrls);
     connect(m_worker, &VideoWorker::resolvedCameraStreamChanged, globalState, &GlobalState::setResolvedCameraStreamUrl);
+    connect(m_worker, &VideoWorker::resolvedCameraPreviewChanged, globalState, &GlobalState::setResolvedCameraPreviewUrl);
     connect(m_worker, &VideoWorker::onvifAvailabilityChanged, globalState, &GlobalState::setOnvifAvailable);
     connect(m_worker, &VideoWorker::onvifProfileSwitchSupportedChanged, globalState, &GlobalState::setOnvifProfileSwitchSupported);
     connect(m_worker, &VideoWorker::onvifCurrentProfileChanged, globalState, &GlobalState::setOnvifCurrentProfile);

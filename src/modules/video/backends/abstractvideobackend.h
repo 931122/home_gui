@@ -29,6 +29,7 @@ public slots:
 
 signals:
     void frameReady(const QImage &image);
+    void standbyFrameReady(const QString &sourceKey, const QImage &image);
     void statusTextChanged(const QString &statusText);
     void errorTextChanged(const QString &errorText);
     void framePresentedChanged(bool framePresented);

@@ -55,6 +55,7 @@ signals:
     void networkOnlineChanged();
     void framePresentedChanged();
     void frameReady(const QImage &image);
+    void standbyFrameReady(const QString &sourceKey, const QImage &image);
     void audioMutedChanged();
     void hasAudioChanged();
 

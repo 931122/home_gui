@@ -11,6 +11,7 @@
 struct OnvifStreamInfo
 {
     QString streamUri;
+    QString previewStreamUri;
     QString profileToken;
     QString ptzServiceUrl;
     QString currentProfile;

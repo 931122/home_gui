@@ -397,12 +397,17 @@ bool LibavDecodeThread::openStream(bool &retryable)
     AVFormatContext *formatContext = avformat_alloc_context();
     AVCodecContext *codecContext = nullptr;
     AVCodecContext *audioCodecContext = nullptr;
+    AVCodecContext *standbyThumbContext = nullptr;
     SwsContext *scaleContext = nullptr;
+    SwsContext *standbyThumbScale = nullptr;
     AVFrame *frame = nullptr;
     AVFrame *catchupFrame = nullptr;
     AVFrame *audioFrame = nullptr;
+    AVFrame *standbyThumbFrame = nullptr;
     AVPacket *packet = nullptr;
     QList<AVPacket *> gopPackets;
+    QElapsedTimer standbyThumbTimer;
+    bool standbyThumbDecodePending = false;
     int videoStreamIndex = -1;
     int audioStreamIndex = -1;
     AVStream *videoStream = nullptr;
@@ -519,8 +524,9 @@ bool LibavDecodeThread::openStream(bool &retryable)
     frame = av_frame_alloc();
     catchupFrame = av_frame_alloc();
     audioFrame = av_frame_alloc();
+    standbyThumbFrame = av_frame_alloc();
     packet = av_packet_alloc();
-    if (!frame || !catchupFrame || !audioFrame || !packet) {
+    if (!frame || !catchupFrame || !audioFrame || !standbyThumbFrame || !packet) {
         emit errorTextChanged(tr("Allocate frame buffers failed"));
         goto cleanup;
     }
@@ -898,6 +904,88 @@ bool LibavDecodeThread::openStream(bool &retryable)
         hwOpaqueFrameCount = 0;
     };
 
+    auto emitStandbyThumbnail = [&](const AVPacket *pkt) {
+        if (!pkt || !videoStream || !videoStream->codecpar || !standbyThumbFrame) {
+            return;
+        }
+        const bool isKey = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+        if (isKey) {
+            const bool firstThumb = !standbyThumbTimer.isValid();
+            if (firstThumb || standbyThumbTimer.elapsed() >= 2500) {
+                standbyThumbDecodePending = true;
+                if (standbyThumbContext) {
+                    avcodec_flush_buffers(standbyThumbContext);
+                }
+            }
+        }
+        if (!standbyThumbDecodePending) {
+            return;
+        }
+        if (!standbyThumbContext) {
+            const AVCodec *thumbCodec = avcodec_find_decoder(videoStream->codecpar->codec_id);
+            if (!thumbCodec) {
+                standbyThumbDecodePending = false;
+                return;
+            }
+            standbyThumbContext = avcodec_alloc_context3(thumbCodec);
+            if (!standbyThumbContext
+                || avcodec_parameters_to_context(standbyThumbContext, videoStream->codecpar) < 0) {
+                avcodec_free_context(&standbyThumbContext);
+                standbyThumbDecodePending = false;
+                return;
+            }
+            standbyThumbContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            standbyThumbContext->thread_count = 1;
+            if (avcodec_open2(standbyThumbContext, thumbCodec, nullptr) < 0) {
+                avcodec_free_context(&standbyThumbContext);
+                standbyThumbDecodePending = false;
+                return;
+            }
+        }
+        if (avcodec_send_packet(standbyThumbContext, pkt) >= 0) {
+            if (avcodec_receive_frame(standbyThumbContext, standbyThumbFrame) == 0
+                && standbyThumbFrame->width > 0
+                && standbyThumbFrame->height > 0
+                && standbyThumbFrame->format >= 0) {
+                int thumbW = standbyThumbFrame->width;
+                int thumbH = standbyThumbFrame->height;
+                if (thumbW > 360 || thumbH > 204) {
+                    const double scale = qMin(360.0 / thumbW, 204.0 / thumbH);
+                    thumbW = qMax(2, static_cast<int>(std::round(thumbW * scale)) & ~1);
+                    thumbH = qMax(2, static_cast<int>(std::round(thumbH * scale)) & ~1);
+                }
+                standbyThumbScale = sws_getCachedContext(standbyThumbScale,
+                                                         standbyThumbFrame->width,
+                                                         standbyThumbFrame->height,
+                                                         static_cast<AVPixelFormat>(standbyThumbFrame->format),
+                                                         thumbW,
+                                                         thumbH,
+                                                         AV_PIX_FMT_RGBA,
+                                                         SWS_FAST_BILINEAR,
+                                                         nullptr,
+                                                         nullptr,
+                                                         nullptr);
+                if (standbyThumbScale) {
+                    QImage thumb(thumbW, thumbH, QImage::Format_RGBA8888);
+                    uint8_t *dstData[4] = { thumb.bits(), nullptr, nullptr, nullptr };
+                    int dstLinesize[4] = { static_cast<int>(thumb.bytesPerLine()), 0, 0, 0 };
+                    sws_scale(standbyThumbScale,
+                              standbyThumbFrame->data,
+                              standbyThumbFrame->linesize,
+                              0,
+                              standbyThumbFrame->height,
+                              dstData,
+                              dstLinesize);
+                    emit standbyFrameReady(source.toString(), thumb);
+                    standbyThumbTimer.restart();
+                    standbyThumbDecodePending = false;
+                    avcodec_flush_buffers(standbyThumbContext);
+                }
+                av_frame_unref(standbyThumbFrame);
+            }
+        }
+    };
+
     if (!isStandby() && !openDecoder()) {
         goto cleanup;
     }
@@ -908,7 +996,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
             break;
         }
 
-        // 后台待机态（零解码 CPU）：仅维护当前 GOP 压缩包缓存，释放解码器上下文。
+        // 后台待机态（仅保活 GOP 并每 2.5s 解码 1 张关键帧缩略图供弹窗 0ms 预览）：
         if (isStandby()) {
             if (codecContext || audioCodecContext || audioUseBuiltinG711) {
                 closeDecoder();
@@ -925,9 +1013,14 @@ bool LibavDecodeThread::openStream(bool &retryable)
             }
             if (packet->stream_index == videoStreamIndex) {
                 recordGopPacket(packet);
+                emitStandbyThumbnail(packet);
             }
             av_packet_unref(packet);
             continue;
+        }
+        if (standbyThumbContext) {
+            avcodec_free_context(&standbyThumbContext);
+            standbyThumbDecodePending = false;
         }
 
         // 实时同步音频开关状态（静音时彻底关闭音频解码器并丢弃音轨包，零开销）
@@ -1090,11 +1183,20 @@ cleanup:
     if (catchupFrame) {
         av_frame_free(&catchupFrame);
     }
+    if (standbyThumbFrame) {
+        av_frame_free(&standbyThumbFrame);
+    }
     if (frame) {
         av_frame_free(&frame);
     }
+    if (standbyThumbScale) {
+        sws_freeContext(standbyThumbScale);
+    }
     if (scaleContext) {
         sws_freeContext(scaleContext);
+    }
+    if (standbyThumbContext) {
+        avcodec_free_context(&standbyThumbContext);
     }
     if (audioCodecContext) {
         avcodec_free_context(&audioCodecContext);
@@ -1347,6 +1449,8 @@ void LibavVideoBackend::demoteCurrentThreadToStandby()
     }
 
     m_standbyThreads.insert(key, oldThread);
+    connect(oldThread, &LibavDecodeThread::standbyFrameReady,
+            this, &AbstractVideoBackend::standbyFrameReady);
     connect(oldThread, &QThread::finished, this, [this, key, oldThread]() {
         if (m_standbyThreads.value(key) == oldThread) {
             m_standbyThreads.remove(key);
@@ -1382,6 +1486,8 @@ void LibavVideoBackend::ensureStandbyThreads()
 
         auto *standbyThread = new LibavDecodeThread();
         m_standbyThreads.insert(key, standbyThread);
+        connect(standbyThread, &LibavDecodeThread::standbyFrameReady,
+                this, &AbstractVideoBackend::standbyFrameReady);
         connect(standbyThread, &QThread::finished, this, [this, key, standbyThread]() {
             if (m_standbyThreads.value(key) == standbyThread) {
                 m_standbyThreads.remove(key);

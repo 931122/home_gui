@@ -281,7 +281,7 @@ Popup {
                         useSharedFrame: cameraDelegate.popupIsOpen && useSharedPreview && sharedPreviewKey.length > 0
                         autoPlay: cameraDelegate.popupIsOpen && !useSharedPreview && previewSource.toString().length > 0
                         networkOnline: appController.networkOnline
-                        visible: useSharedPreview ? useSharedFrame : framePresented
+                        visible: useSharedPreview ? (useSharedFrame && framePresented) : framePresented
                     }
 
                     Text {
@@ -289,7 +289,7 @@ Popup {
                         width: parent.width - cameraDelegate.dp(16)
                         text: !cameraDelegate.previewConfigured
                               ? (modelData.hasUrl ? qsTr("正在解析预览...") : qsTr("画面未配置"))
-                              : (!cameraDelegate.useSharedPreview && !previewVideo.framePresented
+                              : (!previewVideo.framePresented
                                  ? qsTr("正在加载预览...")
                                  : "")
                         color: "#8fa9b8"

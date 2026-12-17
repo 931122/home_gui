@@ -519,7 +519,41 @@ bool OnvifClient::resolveStream(const VideoConfig &config, OnvifStreamInfo &stre
     streamInfo.streamUri = findElementText(response, QStringLiteral("Uri"));
     qInfo() << "[OnvifClient::resolveStream] Resolved streamUri:"
             << QUrl(streamInfo.streamUri).toDisplayString(QUrl::RemovePassword);
-    return !streamInfo.streamUri.isEmpty();
+    if (streamInfo.streamUri.isEmpty()) {
+        return false;
+    }
+
+    // 若设备提供辅流（minor/sub），顺带解析其 URI 专用于摄像头选择弹窗预览，大幅加快预览首帧加载
+    const SelectedOnvifProfile previewProfile = selectProfileToken(profiles, QStringLiteral("minor"));
+    if (!previewProfile.token.isEmpty() && previewProfile.token != selectedProfile.token) {
+        const QString previewBody = QStringLiteral(
+                    "<trt:GetStreamUri>"
+                    "<trt:StreamSetup>"
+                    "<tt:Stream>RTP-Unicast</tt:Stream>"
+                    "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>"
+                    "</trt:StreamSetup>"
+                    "<trt:ProfileToken>%1</trt:ProfileToken>"
+                    "</trt:GetStreamUri>")
+                .arg(escapeXml(previewProfile.token));
+        QByteArray previewResp;
+        QString previewErr;
+        if (sendSoapRequest(QUrl(mediaServiceUrl),
+                            QStringLiteral("http://www.onvif.org/ver10/media/wsdl/GetStreamUri"),
+                            buildSecurityHeader(config.username, config.password),
+                            previewBody,
+                            previewResp,
+                            previewErr)) {
+            streamInfo.previewStreamUri = findElementText(previewResp, QStringLiteral("Uri"));
+            if (!streamInfo.previewStreamUri.isEmpty()) {
+                qInfo() << "[OnvifClient::resolveStream] Resolved previewStreamUri:"
+                        << QUrl(streamInfo.previewStreamUri).toDisplayString(QUrl::RemovePassword);
+            }
+        }
+    } else {
+        streamInfo.previewStreamUri = streamInfo.streamUri;
+    }
+
+    return true;
 }
 
 bool OnvifClient::sendPtzCommand(const VideoConfig &config,

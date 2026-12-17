@@ -63,6 +63,7 @@ public:
     QString videoStreamUrl() const;
     QStringList standbyVideoStreamUrls() const;
     QString resolvedCameraStreamUrl(const QString &cameraUrl) const;
+    QString resolvedCameraPreviewUrl(const QString &cameraUrl) const;
     bool onvifAvailable() const;
     bool onvifProfileSwitchSupported() const;
     QString onvifCurrentProfile() const;
@@ -124,6 +125,7 @@ public slots:
     void setVideoStreamUrl(const QString &videoStreamUrl);
     void setStandbyVideoStreamUrls(const QStringList &urls);
     void setResolvedCameraStreamUrl(const QString &cameraUrl, const QString &streamUrl);
+    void setResolvedCameraPreviewUrl(const QString &cameraUrl, const QString &previewUrl);
     void setOnvifAvailable(bool onvifAvailable);
     void setOnvifProfileSwitchSupported(bool supported);
     void setOnvifCurrentProfile(const QString &profile);
@@ -224,6 +226,7 @@ private:
     QString m_videoStreamUrl;
     QStringList m_standbyVideoStreamUrls;
     QHash<QString, QString> m_resolvedCameraStreams;
+    QHash<QString, QString> m_resolvedCameraPreviews;
     bool m_onvifAvailable = false;
     bool m_onvifProfileSwitchSupported = false;
     QString m_onvifCurrentProfile;

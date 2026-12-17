@@ -74,6 +74,7 @@ signals:
     void streamUriChanged(const QString &streamUri);
     void standbyStreamUrlsChanged(const QStringList &urls);
     void resolvedCameraStreamChanged(const QString &cameraUrl, const QString &streamUrl);
+    void resolvedCameraPreviewChanged(const QString &cameraUrl, const QString &previewUrl);
     void onvifAvailabilityChanged(bool available);
     void onvifProfileSwitchSupportedChanged(bool supported);
     void onvifCurrentProfileChanged(const QString &profile);

@@ -295,6 +295,8 @@ void VideoPlayer::ensureBackend()
 
     connect(m_videoBackend, &AbstractVideoBackend::frameReady,
             this, &VideoPlayer::handleBackendFrame);
+    connect(m_videoBackend, &AbstractVideoBackend::standbyFrameReady,
+            this, &VideoPlayer::standbyFrameReady);
     connect(m_videoBackend, &AbstractVideoBackend::framePresentedChanged,
             this, &VideoPlayer::setFramePresented);
     connect(m_videoBackend, &AbstractVideoBackend::decoderChanged,
