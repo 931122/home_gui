@@ -25,6 +25,12 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#if defined(Q_OS_MACOS)
+extern "C" {
+#include <libavutil/hwcontext.h>
+}
+#endif
+
 #if defined(Q_OS_ANDROID)
 #include <QtCore/QJniEnvironment>
 extern "C" {
@@ -45,6 +51,101 @@ int decodeInterruptCallback(void *opaque)
 {
     LibavDecodeThread *thread = static_cast<LibavDecodeThread *>(opaque);
     return thread && thread->stopRequested() ? 1 : 0;
+}
+
+#if defined(Q_OS_MACOS)
+AVPixelFormat selectVideoToolboxPixelFormat(AVCodecContext *ctx, const AVPixelFormat *pixFmts)
+{
+    Q_UNUSED(ctx);
+    for (const AVPixelFormat *p = pixFmts; p && *p != AV_PIX_FMT_NONE; ++p) {
+        if (*p == AV_PIX_FMT_VIDEOTOOLBOX) {
+            return *p;
+        }
+    }
+    return (pixFmts && *pixFmts != AV_PIX_FMT_NONE) ? pixFmts[0] : AV_PIX_FMT_NONE;
+}
+
+bool codecSupportsVideoToolbox(const AVCodec *codec)
+{
+    if (!codec) {
+        return false;
+    }
+    for (int i = 0; ; ++i) {
+        const AVCodecHWConfig *cfg = avcodec_get_hw_config(codec, i);
+        if (!cfg) {
+            return false;
+        }
+        if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)
+            && cfg->device_type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX) {
+            return true;
+        }
+    }
+}
+
+AVCodecContext *openVideoToolboxContext(const AVCodec *codec,
+                                        const AVCodecParameters *codecpar,
+                                        AVBufferRef **outHwDeviceCtx)
+{
+    if (!codec || !codecpar || !outHwDeviceCtx || !codecSupportsVideoToolbox(codec)) {
+        return nullptr;
+    }
+    AVBufferRef *hwCtx = nullptr;
+    if (av_hwdevice_ctx_create(&hwCtx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0 || !hwCtx) {
+        return nullptr;
+    }
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx || avcodec_parameters_to_context(ctx, codecpar) < 0) {
+        avcodec_free_context(&ctx);
+        av_buffer_unref(&hwCtx);
+        return nullptr;
+    }
+    ctx->hw_device_ctx = av_buffer_ref(hwCtx);
+    ctx->get_format = selectVideoToolboxPixelFormat;
+    ctx->thread_count = 1;
+    if (avcodec_open2(ctx, codec, nullptr) < 0) {
+        avcodec_free_context(&ctx);
+        av_buffer_unref(&hwCtx);
+        return nullptr;
+    }
+    *outHwDeviceCtx = hwCtx;
+    return ctx;
+}
+#endif
+
+AVFrame *resolveCpuFrame(AVFrame *srcFrame, AVFrame **scratchFrame, bool *transferFailed)
+{
+    if (transferFailed) {
+        *transferFailed = false;
+    }
+#if defined(Q_OS_MACOS)
+    if (srcFrame && srcFrame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+        if (!*scratchFrame) {
+            *scratchFrame = av_frame_alloc();
+        }
+        if (!*scratchFrame) {
+            if (transferFailed) {
+                *transferFailed = true;
+            }
+            return nullptr;
+        }
+        av_frame_unref(*scratchFrame);
+        (*scratchFrame)->format = AV_PIX_FMT_NV12;
+        if (av_hwframe_transfer_data(*scratchFrame, srcFrame, 0) < 0
+            || (*scratchFrame)->width <= 0
+            || (*scratchFrame)->height <= 0
+            || (*scratchFrame)->format < 0) {
+            av_frame_unref(*scratchFrame);
+            if (transferFailed) {
+                *transferFailed = true;
+            }
+            return nullptr;
+        }
+        return *scratchFrame;
+    }
+#else
+    Q_UNUSED(scratchFrame);
+#endif
+    return srcFrame;
 }
 
 bool isVideoKeyframePacket(const AVPacket *pkt, AVCodecID codecId)
@@ -300,6 +401,16 @@ bool LibavDecodeThread::isStandby() const
     return m_standby.load(std::memory_order_acquire);
 }
 
+void LibavDecodeThread::setMultiView(bool active)
+{
+    m_multiView.store(active, std::memory_order_release);
+}
+
+bool LibavDecodeThread::isMultiView() const
+{
+    return m_multiView.load(std::memory_order_acquire);
+}
+
 void LibavDecodeThread::setAudioMuted(bool muted)
 {
     m_audioMuted.store(muted, std::memory_order_release);
@@ -382,7 +493,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
 #endif
 
     const QString decoderPreference = config.decoder.trimmed().toLower();
-#if !defined(Q_OS_ANDROID)
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_MACOS)
     if (decoderPreference == QStringLiteral("hardware")) {
         emit errorTextChanged(tr("Hardware decoder is not available in libav backend on this platform"));
         emit statusTextChanged(tr("decoder unavailable"));
@@ -398,16 +509,22 @@ bool LibavDecodeThread::openStream(bool &retryable)
     AVCodecContext *codecContext = nullptr;
     AVCodecContext *audioCodecContext = nullptr;
     AVCodecContext *standbyThumbContext = nullptr;
+    AVBufferRef *hwDeviceCtx = nullptr;
+    AVBufferRef *standbyHwDeviceCtx = nullptr;
     SwsContext *scaleContext = nullptr;
     SwsContext *standbyThumbScale = nullptr;
     AVFrame *frame = nullptr;
+    AVFrame *swTransferFrame = nullptr;
     AVFrame *catchupFrame = nullptr;
     AVFrame *audioFrame = nullptr;
     AVFrame *standbyThumbFrame = nullptr;
+    AVFrame *standbyTransferFrame = nullptr;
     AVPacket *packet = nullptr;
     QList<AVPacket *> gopPackets;
     QElapsedTimer standbyThumbTimer;
     bool standbyThumbDecodePending = false;
+    bool standbyMultiViewWasActive = false;
+    bool standbyThumbPrimed = false;
     int videoStreamIndex = -1;
     int audioStreamIndex = -1;
     AVStream *videoStream = nullptr;
@@ -514,12 +631,17 @@ bool LibavDecodeThread::openStream(bool &retryable)
         audioStream = formatContext->streams[audioStreamIndex];
     }
 #ifdef HOME_GUI_HAS_MULTIMEDIA
-    m_hasAudioStream.store(audioStream != nullptr, std::memory_order_release);
-    if (!isStandby()) {
-        emit hasAudioChanged(audioStream != nullptr);
+    {
+        const bool hasAudioStreamFlag = (audioStream != nullptr);
+        m_hasAudioStream.store(hasAudioStreamFlag, std::memory_order_release);
+        emit standbyHasAudioChanged(source.toString(), hasAudioStreamFlag);
+        if (!isStandby()) {
+            emit hasAudioChanged(hasAudioStreamFlag);
+        }
     }
 #else
     m_hasAudioStream.store(false, std::memory_order_release);
+    emit standbyHasAudioChanged(source.toString(), false);
 #endif
     frame = av_frame_alloc();
     catchupFrame = av_frame_alloc();
@@ -577,7 +699,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
         if (!audioStream || !audioStream->codecpar) {
             return;
         }
-        if (isStandby() || isAudioMuted()) {
+        if (isAudioMuted()) {
             if (audioCodecContext || audioUseBuiltinG711 || audioStream->discard != AVDISCARD_ALL) {
                 closeAudioDecoder();
             }
@@ -615,10 +737,11 @@ bool LibavDecodeThread::openStream(bool &retryable)
 
     auto decodeAudioPacket = [&](const AVPacket *pkt) {
 #ifdef HOME_GUI_HAS_MULTIMEDIA
-        if (!pkt || !audioStream || !audioStream->codecpar || isStandby() || isAudioMuted()) {
+        if (!pkt || !audioStream || !audioStream->codecpar || isAudioMuted()) {
             return;
         }
         ensureAudioDecoderOpen();
+        const QString sourceKey = source.toString();
         if (audioUseBuiltinG711) {
             if (!pkt->data || pkt->size <= 0) {
                 return;
@@ -631,7 +754,7 @@ bool LibavDecodeThread::openStream(bool &retryable)
             for (int i = 0; i < pkt->size; ++i) {
                 dst[i] = isAlaw ? decodeAlawByte(pkt->data[i]) : decodeUlawByte(pkt->data[i]);
             }
-            emit audioPcmReady(pcm, rate, ch);
+            emit audioPcmReady(sourceKey, pcm, rate, ch);
             return;
         }
         if (!audioCodecContext) {
@@ -651,8 +774,8 @@ bool LibavDecodeThread::openStream(bool &retryable)
                 ch = audioCodecParChannels(audioStream->codecpar) > 0 ? audioCodecParChannels(audioStream->codecpar) : 1;
             }
             av_frame_unref(audioFrame);
-            if (!pcm.isEmpty() && !isStandby() && !isAudioMuted()) {
-                emit audioPcmReady(pcm, rate, ch);
+            if (!pcm.isEmpty() && !isAudioMuted()) {
+                emit audioPcmReady(sourceKey, pcm, rate, ch);
             }
         }
 #else
@@ -660,10 +783,12 @@ bool LibavDecodeThread::openStream(bool &retryable)
 #endif
     };
 
-    auto closeDecoder = [&]() {
-        closeAudioDecoder();
+    auto closeVideoDecoder = [&]() {
         if (codecContext) {
             avcodec_free_context(&codecContext);
+        }
+        if (hwDeviceCtx) {
+            av_buffer_unref(&hwDeviceCtx);
         }
         if (scaleContext) {
             sws_freeContext(scaleContext);
@@ -673,6 +798,11 @@ bool LibavDecodeThread::openStream(bool &retryable)
         isHardware = false;
         hwOpaqueFrameCount = 0;
         hwStallPacketCount = 0;
+    };
+
+    auto closeDecoder = [&]() {
+        closeAudioDecoder();
+        closeVideoDecoder();
     };
 
     auto openDecoder = [&]() -> bool {
@@ -696,49 +826,65 @@ bool LibavDecodeThread::openStream(bool &retryable)
                 qInfo() << "[VideoDecoder] Attempting MediaCodec hardware decoder:" << codec->name;
             }
         }
-#endif
-
-        if (!codec) {
-            codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
-            isHardware = false;
-        }
-        if (!codec) {
-            emit errorTextChanged(tr("No decoder found for codec %1").arg(videoStream->codecpar->codec_id));
-            return false;
-        }
-
-        codecContext = avcodec_alloc_context3(codec);
-        if (!codecContext) {
-            emit errorTextChanged(tr("Allocate decoder context failed"));
-            return false;
-        }
-
-        int openRes = avcodec_parameters_to_context(codecContext, videoStream->codecpar);
-        if (openRes < 0) {
-            emit errorTextChanged(tr("Copy codec parameters failed: %1").arg(avErrorToString(openRes)));
-            closeDecoder();
-            return false;
-        }
-
-        if (isHardware) {
-            codecContext->thread_count = 1;
-        } else {
-            codecContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
-            if (videoStream->codecpar->width > 0 && videoStream->codecpar->width <= 2560) {
-                // 2.5K 及以下使用 slice 线程，0 帧流水线缓冲延迟，首帧立即可出
-                codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
-                codecContext->thread_type = FF_THREAD_SLICE;
-            } else {
-                // 4K 或未知分辨率使用 2 线程帧并行（仅 1 帧延迟），兼顾首帧速度与高分辨率流畅度
-                codecContext->thread_count = 2;
-                codecContext->thread_type = FF_THREAD_FRAME;
+#elif defined(Q_OS_MACOS)
+        if (decoderPreference != QStringLiteral("software") && decoderPreference != QStringLiteral("cpu")) {
+            const AVCodec *vtCodec = avcodec_find_decoder(videoStream->codecpar->codec_id);
+            if (AVCodecContext *vtCtx = openVideoToolboxContext(vtCodec, videoStream->codecpar, &hwDeviceCtx)) {
+                codec = vtCodec;
+                codecContext = vtCtx;
+                isHardware = true;
+            } else if (decoderPreference == QStringLiteral("hardware")) {
+                emit errorTextChanged(tr("VideoToolbox hardware decoder is unavailable for this stream"));
+                closeDecoder();
+                return false;
             }
-#if defined(HOME_GUI_CROSS_COMPILE)
-            codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
-#endif
         }
+#endif
 
-        openRes = avcodec_open2(codecContext, codec, nullptr);
+        int openRes = 0;
+        if (!codecContext) {
+            if (!codec) {
+                codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
+                isHardware = false;
+            }
+            if (!codec) {
+                emit errorTextChanged(tr("No decoder found for codec %1").arg(videoStream->codecpar->codec_id));
+                return false;
+            }
+
+            codecContext = avcodec_alloc_context3(codec);
+            if (!codecContext) {
+                emit errorTextChanged(tr("Allocate decoder context failed"));
+                return false;
+            }
+
+            openRes = avcodec_parameters_to_context(codecContext, videoStream->codecpar);
+            if (openRes < 0) {
+                emit errorTextChanged(tr("Copy codec parameters failed: %1").arg(avErrorToString(openRes)));
+                closeDecoder();
+                return false;
+            }
+
+            if (isHardware) {
+                codecContext->thread_count = 1;
+            } else {
+                codecContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                if (videoStream->codecpar->width > 0 && videoStream->codecpar->width <= 2560) {
+                    // 2.5K 及以下使用 slice 线程，0 帧流水线缓冲延迟，首帧立即可出
+                    codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
+                    codecContext->thread_type = FF_THREAD_SLICE;
+                } else {
+                    // 4K 或未知分辨率使用 2 线程帧并行（仅 1 帧延迟），兼顾首帧速度与高分辨率流畅度
+                    codecContext->thread_count = 2;
+                    codecContext->thread_type = FF_THREAD_FRAME;
+                }
+#if defined(HOME_GUI_CROSS_COMPILE)
+                codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
+#endif
+            }
+
+            openRes = avcodec_open2(codecContext, codec, nullptr);
+        }
 
 #if defined(Q_OS_ANDROID)
         if (openRes < 0 && isHardware) {
@@ -764,16 +910,33 @@ bool LibavDecodeThread::openStream(bool &retryable)
             return false;
         }
 
-        emit decoderChanged(isHardware ? QStringLiteral("hardware (mediacodec)") : QStringLiteral("software"));
-        qInfo() << "[VideoDecoder] Video decoder successfully opened:" << codec->name
-                << (isHardware ? "[Hardware Accelerated: Qualcomm Snapdragon / MediaTek Dimensity VPU]" : "[Software: ARM NEON]");
+        if (isHardware) {
+#if defined(Q_OS_MACOS)
+            emit decoderChanged(QStringLiteral("hardware (videotoolbox)"));
+            qInfo() << "[VideoDecoder] Video decoder successfully opened:" << codec->name
+                    << "[Hardware Accelerated: Apple VideoToolbox]";
+#else
+            emit decoderChanged(QStringLiteral("hardware (mediacodec)"));
+            qInfo() << "[VideoDecoder] Video decoder successfully opened:" << codec->name
+                    << "[Hardware Accelerated: Qualcomm Snapdragon / MediaTek Dimensity VPU]";
+#endif
+        } else {
+            emit decoderChanged(QStringLiteral("software"));
+            qInfo() << "[VideoDecoder] Video decoder successfully opened:" << codec->name
+                    << "[Software CPU]";
+        }
         return true;
     };
 
     auto switchToSoftwareDecoder = [&]() -> bool {
         avcodec_free_context(&codecContext);
+        if (hwDeviceCtx) {
+            av_buffer_unref(&hwDeviceCtx);
+        }
         codec = avcodec_find_decoder(videoStream->codecpar->codec_id);
         isHardware = false;
+        hwOpaqueFrameCount = 0;
+        hwStallPacketCount = 0;
         if (!codec) {
             return false;
         }
@@ -785,8 +948,14 @@ bool LibavDecodeThread::openStream(bool &retryable)
             avcodec_free_context(&codecContext);
             return false;
         }
-        codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
-        codecContext->thread_type = FF_THREAD_FRAME;
+        codecContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
+        if (videoStream->codecpar->width > 0 && videoStream->codecpar->width <= 2560) {
+            codecContext->thread_count = qBound(2, QThread::idealThreadCount() / 2, 4);
+            codecContext->thread_type = FF_THREAD_SLICE;
+        } else {
+            codecContext->thread_count = 2;
+            codecContext->thread_type = FF_THREAD_FRAME;
+        }
         codecContext->flags2 |= AV_CODEC_FLAG2_FAST;
         if (avcodec_open2(codecContext, codec, nullptr) < 0) {
             avcodec_free_context(&codecContext);
@@ -806,8 +975,15 @@ bool LibavDecodeThread::openStream(bool &retryable)
             return;
         }
 
-        int outputWidth = srcFrame->width;
-        int outputHeight = srcFrame->height;
+        bool transferFailed = false;
+        AVFrame *cpuFrame = resolveCpuFrame(srcFrame, &swTransferFrame, &transferFailed);
+        if (!cpuFrame || transferFailed) {
+            hwOpaqueFrameCount++;
+            return;
+        }
+
+        int outputWidth = cpuFrame->width;
+        int outputHeight = cpuFrame->height;
 #if defined(HOME_GUI_CROSS_COMPILE)
         const int platformMaxW = 960;
         const int platformMaxH = 540;
@@ -842,9 +1018,9 @@ bool LibavDecodeThread::openStream(bool &retryable)
         outputHeight = (outputHeight + 1) & ~1;
 
         scaleContext = sws_getCachedContext(scaleContext,
-                                            srcFrame->width,
-                                            srcFrame->height,
-                                            static_cast<AVPixelFormat>(srcFrame->format),
+                                            cpuFrame->width,
+                                            cpuFrame->height,
+                                            static_cast<AVPixelFormat>(cpuFrame->format),
                                             outputWidth,
                                             outputHeight,
                                             AV_PIX_FMT_RGBA,
@@ -855,8 +1031,11 @@ bool LibavDecodeThread::openStream(bool &retryable)
         if (!scaleContext) {
             static int scalerFailCount = 0;
             if (++scalerFailCount <= 5) {
-                qWarning() << "[VideoDecoder] Create scaler failed for format:" << srcFrame->format
-                           << "w:" << srcFrame->width << "h:" << srcFrame->height;
+                qWarning() << "[VideoDecoder] Create scaler failed for format:" << cpuFrame->format
+                           << "w:" << cpuFrame->width << "h:" << cpuFrame->height;
+            }
+            if (swTransferFrame && cpuFrame == swTransferFrame) {
+                av_frame_unref(swTransferFrame);
             }
             return;
         }
@@ -868,10 +1047,10 @@ bool LibavDecodeThread::openStream(bool &retryable)
         QElapsedTimer swsTimer;
         swsTimer.start();
         sws_scale(scaleContext,
-                  srcFrame->data,
-                  srcFrame->linesize,
+                  cpuFrame->data,
+                  cpuFrame->linesize,
                   0,
-                  srcFrame->height,
+                  cpuFrame->height,
                   dstData,
                   dstLinesize);
         const qint64 swsElapsedUs = swsTimer.nsecsElapsed() / 1000;
@@ -881,12 +1060,18 @@ bool LibavDecodeThread::openStream(bool &retryable)
             emit framePresentedChanged(true);
             emit statusTextChanged(tr("playing"));
             const char *pixFmtName = av_get_pix_fmt_name(static_cast<AVPixelFormat>(srcFrame->format));
+            const char *hwLabel =
+#if defined(Q_OS_MACOS)
+                    isHardware ? "Apple VideoToolbox Hardware" : "CPU Software";
+#else
+                    isHardware ? "Qualcomm/MediaTek Hardware MediaCodec VPU" : "CPU Software NEON";
+#endif
             qInfo().nospace() << "[VideoDecoder] >>> FIRST VIDEO FRAME RENDERED <<<"
                               << " TimeToFirstFrame=" << streamConnectTimer.elapsed() << "ms"
                               << ", Decoder=" << (codec ? codec->name : "unknown")
-                              << " (" << (isHardware ? "Qualcomm/MediaTek Hardware MediaCodec VPU" : "CPU Software NEON") << ")"
+                              << " (" << hwLabel << ")"
                               << ", PixelFormat=" << (pixFmtName ? pixFmtName : "unknown")
-                              << ", VideoSize=" << srcFrame->width << "x" << srcFrame->height
+                              << ", VideoSize=" << cpuFrame->width << "x" << cpuFrame->height
                               << ", ScalerTarget=" << outputWidth << "x" << outputHeight
                               << ", swsScaleCost=" << swsElapsedUs << "us";
         } else {
@@ -898,88 +1083,167 @@ bool LibavDecodeThread::openStream(bool &retryable)
                                   << ", targetSize=" << outputWidth << "x" << outputHeight;
             }
         }
+        if (swTransferFrame && cpuFrame == swTransferFrame) {
+            av_frame_unref(swTransferFrame);
+        }
         emit frameReady(image);
         emit errorTextChanged(QString());
         lastFrameEmitMs = nowMs;
         hwOpaqueFrameCount = 0;
     };
 
+    auto closeStandbyContext = [&]() {
+        if (standbyThumbContext) {
+            avcodec_free_context(&standbyThumbContext);
+        }
+        if (standbyHwDeviceCtx) {
+            av_buffer_unref(&standbyHwDeviceCtx);
+        }
+        standbyThumbDecodePending = false;
+        standbyThumbPrimed = false;
+    };
+
+    auto scaleAndEmitStandbyFrame = [&](AVFrame *rawFrame, bool multiViewMode) {
+        if (!rawFrame) {
+            return;
+        }
+        bool xferFailed = false;
+        AVFrame *cpuFrame = resolveCpuFrame(rawFrame, &standbyTransferFrame, &xferFailed);
+        if (!cpuFrame || xferFailed || cpuFrame->width <= 0 || cpuFrame->height <= 0 || cpuFrame->format < 0) {
+            return;
+        }
+        const int maxW = multiViewMode ? 640 : 360;
+        const int maxH = multiViewMode ? 360 : 204;
+        int thumbW = cpuFrame->width;
+        int thumbH = cpuFrame->height;
+        if (thumbW > maxW || thumbH > maxH) {
+            const double scale = qMin(static_cast<double>(maxW) / thumbW, static_cast<double>(maxH) / thumbH);
+            thumbW = qMax(2, static_cast<int>(std::round(thumbW * scale)) & ~1);
+            thumbH = qMax(2, static_cast<int>(std::round(thumbH * scale)) & ~1);
+        }
+        standbyThumbScale = sws_getCachedContext(standbyThumbScale,
+                                                 cpuFrame->width,
+                                                 cpuFrame->height,
+                                                 static_cast<AVPixelFormat>(cpuFrame->format),
+                                                 thumbW,
+                                                 thumbH,
+                                                 AV_PIX_FMT_RGBA,
+                                                 SWS_FAST_BILINEAR,
+                                                 nullptr,
+                                                 nullptr,
+                                                 nullptr);
+        if (standbyThumbScale) {
+            QImage thumb(thumbW, thumbH, QImage::Format_RGBA8888);
+            uint8_t *dstData[4] = { thumb.bits(), nullptr, nullptr, nullptr };
+            int dstLinesize[4] = { static_cast<int>(thumb.bytesPerLine()), 0, 0, 0 };
+            sws_scale(standbyThumbScale,
+                      cpuFrame->data,
+                      cpuFrame->linesize,
+                      0,
+                      cpuFrame->height,
+                      dstData,
+                      dstLinesize);
+            emit standbyFrameReady(source.toString(), thumb);
+            standbyThumbTimer.restart();
+        }
+        if (standbyTransferFrame && cpuFrame == standbyTransferFrame) {
+            av_frame_unref(standbyTransferFrame);
+        }
+    };
+
     auto emitStandbyThumbnail = [&](const AVPacket *pkt) {
         if (!pkt || !videoStream || !videoStream->codecpar || !standbyThumbFrame) {
             return;
         }
-        const bool isKey = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
-        if (isKey) {
-            const bool firstThumb = !standbyThumbTimer.isValid();
-            if (firstThumb || standbyThumbTimer.elapsed() >= 2500) {
-                standbyThumbDecodePending = true;
-                if (standbyThumbContext) {
-                    avcodec_flush_buffers(standbyThumbContext);
+        const bool multiViewMode = isMultiView();
+        if (multiViewMode != standbyMultiViewWasActive) {
+            standbyMultiViewWasActive = multiViewMode;
+            closeStandbyContext();
+        }
+
+        if (!multiViewMode) {
+            const bool isKey = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+            if (isKey) {
+                const bool firstThumb = !standbyThumbTimer.isValid();
+                if (firstThumb || standbyThumbTimer.elapsed() >= 2500) {
+                    standbyThumbDecodePending = true;
+                    if (standbyThumbContext) {
+                        avcodec_flush_buffers(standbyThumbContext);
+                    }
                 }
             }
+            if (!standbyThumbDecodePending) {
+                return;
+            }
         }
-        if (!standbyThumbDecodePending) {
-            return;
-        }
+
         if (!standbyThumbContext) {
             const AVCodec *thumbCodec = avcodec_find_decoder(videoStream->codecpar->codec_id);
             if (!thumbCodec) {
                 standbyThumbDecodePending = false;
                 return;
             }
-            standbyThumbContext = avcodec_alloc_context3(thumbCodec);
-            if (!standbyThumbContext
-                || avcodec_parameters_to_context(standbyThumbContext, videoStream->codecpar) < 0) {
-                avcodec_free_context(&standbyThumbContext);
-                standbyThumbDecodePending = false;
-                return;
+#if defined(Q_OS_MACOS)
+            if (multiViewMode) {
+                standbyThumbContext = openVideoToolboxContext(thumbCodec, videoStream->codecpar, &standbyHwDeviceCtx);
             }
-            standbyThumbContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
-            standbyThumbContext->thread_count = 1;
-            if (avcodec_open2(standbyThumbContext, thumbCodec, nullptr) < 0) {
-                avcodec_free_context(&standbyThumbContext);
-                standbyThumbDecodePending = false;
-                return;
+#endif
+            if (!standbyThumbContext) {
+                standbyThumbContext = avcodec_alloc_context3(thumbCodec);
+                if (!standbyThumbContext
+                    || avcodec_parameters_to_context(standbyThumbContext, videoStream->codecpar) < 0) {
+                    closeStandbyContext();
+                    return;
+                }
+                standbyThumbContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                standbyThumbContext->thread_count = multiViewMode ? qBound(1, QThread::idealThreadCount() / 4, 2) : 1;
+                if (avcodec_open2(standbyThumbContext, thumbCodec, nullptr) < 0) {
+                    closeStandbyContext();
+                    return;
+                }
             }
         }
-        if (avcodec_send_packet(standbyThumbContext, pkt) >= 0) {
-            if (avcodec_receive_frame(standbyThumbContext, standbyThumbFrame) == 0
-                && standbyThumbFrame->width > 0
-                && standbyThumbFrame->height > 0
-                && standbyThumbFrame->format >= 0) {
-                int thumbW = standbyThumbFrame->width;
-                int thumbH = standbyThumbFrame->height;
-                if (thumbW > 360 || thumbH > 204) {
-                    const double scale = qMin(360.0 / thumbW, 204.0 / thumbH);
-                    thumbW = qMax(2, static_cast<int>(std::round(thumbW * scale)) & ~1);
-                    thumbH = qMax(2, static_cast<int>(std::round(thumbH * scale)) & ~1);
+
+        if (multiViewMode && !standbyThumbPrimed) {
+            if (!gopPackets.isEmpty()) {
+                bool gotCatchup = false;
+                for (int idx = 0; idx < gopPackets.size() - 1; ++idx) {
+                    AVPacket *gp = gopPackets.at(idx);
+                    if (avcodec_send_packet(standbyThumbContext, gp) >= 0) {
+                        while (avcodec_receive_frame(standbyThumbContext, standbyThumbFrame) == 0) {
+                            av_frame_unref(catchupFrame);
+                            av_frame_move_ref(catchupFrame, standbyThumbFrame);
+                            gotCatchup = true;
+                        }
+                    }
                 }
-                standbyThumbScale = sws_getCachedContext(standbyThumbScale,
-                                                         standbyThumbFrame->width,
-                                                         standbyThumbFrame->height,
-                                                         static_cast<AVPixelFormat>(standbyThumbFrame->format),
-                                                         thumbW,
-                                                         thumbH,
-                                                         AV_PIX_FMT_RGBA,
-                                                         SWS_FAST_BILINEAR,
-                                                         nullptr,
-                                                         nullptr,
-                                                         nullptr);
-                if (standbyThumbScale) {
-                    QImage thumb(thumbW, thumbH, QImage::Format_RGBA8888);
-                    uint8_t *dstData[4] = { thumb.bits(), nullptr, nullptr, nullptr };
-                    int dstLinesize[4] = { static_cast<int>(thumb.bytesPerLine()), 0, 0, 0 };
-                    sws_scale(standbyThumbScale,
-                              standbyThumbFrame->data,
-                              standbyThumbFrame->linesize,
-                              0,
-                              standbyThumbFrame->height,
-                              dstData,
-                              dstLinesize);
-                    emit standbyFrameReady(source.toString(), thumb);
-                    standbyThumbTimer.restart();
+                if (gotCatchup) {
+                    scaleAndEmitStandbyFrame(catchupFrame, true);
+                    av_frame_unref(catchupFrame);
+                }
+                if (gopPackets.size() > 1 || isVideoKeyframePacket(pkt, videoStream->codecpar->codec_id)) {
+                    standbyThumbPrimed = true;
+                }
+            }
+            if (!standbyThumbPrimed) {
+                if (!isVideoKeyframePacket(pkt, videoStream->codecpar->codec_id)) {
+                    return;
+                }
+                standbyThumbPrimed = true;
+            }
+        }
+
+        if (avcodec_send_packet(standbyThumbContext, pkt) >= 0) {
+            while (avcodec_receive_frame(standbyThumbContext, standbyThumbFrame) == 0) {
+                if (!multiViewMode) {
+                    scaleAndEmitStandbyFrame(standbyThumbFrame, false);
                     standbyThumbDecodePending = false;
                     avcodec_flush_buffers(standbyThumbContext);
+                    av_frame_unref(standbyThumbFrame);
+                    break;
+                }
+                if (!standbyThumbTimer.isValid() || standbyThumbTimer.elapsed() >= 66) {
+                    scaleAndEmitStandbyFrame(standbyThumbFrame, true);
                 }
                 av_frame_unref(standbyThumbFrame);
             }
@@ -996,12 +1260,13 @@ bool LibavDecodeThread::openStream(bool &retryable)
             break;
         }
 
-        // 后台待机态（仅保活 GOP 并每 2.5s 解码 1 张关键帧缩略图供弹窗 0ms 预览）：
+        // 后台待机态（普通态每 2.5s 解码关键帧，多画面态 ~15fps 推流；若该路取消静音则继续解码音频）：
         if (isStandby()) {
-            if (codecContext || audioCodecContext || audioUseBuiltinG711) {
-                closeDecoder();
+            if (codecContext) {
+                closeVideoDecoder();
                 presentedFrame = false;
             }
+            ensureAudioDecoderOpen();
             result = av_read_frame(formatContext, packet);
             if (result < 0) {
                 if (isStandby()) {
@@ -1011,16 +1276,17 @@ bool LibavDecodeThread::openStream(bool &retryable)
                 }
                 break;
             }
-            if (packet->stream_index == videoStreamIndex) {
+            if (packet->stream_index == audioStreamIndex) {
+                decodeAudioPacket(packet);
+            } else if (packet->stream_index == videoStreamIndex) {
                 recordGopPacket(packet);
                 emitStandbyThumbnail(packet);
             }
             av_packet_unref(packet);
             continue;
         }
-        if (standbyThumbContext) {
-            avcodec_free_context(&standbyThumbContext);
-            standbyThumbDecodePending = false;
+        if (standbyThumbContext || standbyHwDeviceCtx) {
+            closeStandbyContext();
         }
 
         // 实时同步音频开关状态（静音时彻底关闭音频解码器并丢弃音轨包，零开销）
@@ -1156,6 +1422,16 @@ bool LibavDecodeThread::openStream(bool &retryable)
 
             renderAndEmitFrame(frame, false);
             av_frame_unref(frame);
+            if (isHardware && hwOpaqueFrameCount >= 15) {
+                qWarning() << "[VideoDecoder] Hardware frame transfer failed repeatedly, falling back to CPU software decoder";
+                hwOpaqueFrameCount = 0;
+                if (!switchToSoftwareDecoder()) {
+                    emit errorTextChanged(tr("Software fallback decoder failed to open"));
+                    retryable = true;
+                    goto cleanup;
+                }
+                break;
+            }
         }
     }
     }
@@ -1183,8 +1459,14 @@ cleanup:
     if (catchupFrame) {
         av_frame_free(&catchupFrame);
     }
+    if (standbyTransferFrame) {
+        av_frame_free(&standbyTransferFrame);
+    }
     if (standbyThumbFrame) {
         av_frame_free(&standbyThumbFrame);
+    }
+    if (swTransferFrame) {
+        av_frame_free(&swTransferFrame);
     }
     if (frame) {
         av_frame_free(&frame);
@@ -1198,11 +1480,17 @@ cleanup:
     if (standbyThumbContext) {
         avcodec_free_context(&standbyThumbContext);
     }
+    if (standbyHwDeviceCtx) {
+        av_buffer_unref(&standbyHwDeviceCtx);
+    }
     if (audioCodecContext) {
         avcodec_free_context(&audioCodecContext);
     }
     if (codecContext) {
         avcodec_free_context(&codecContext);
+    }
+    if (hwDeviceCtx) {
+        av_buffer_unref(&hwDeviceCtx);
     }
     if (formatContext) {
         avformat_close_input(&formatContext);
@@ -1244,51 +1532,110 @@ QString LibavVideoBackend::backendName() const
 
 void LibavVideoBackend::connectActiveThread(LibavDecodeThread *thread)
 {
+    const QPointer<LibavDecodeThread> sourceThread(thread);
     connect(thread, &LibavDecodeThread::frameReady,
-            this, &AbstractVideoBackend::frameReady);
+            this, [this, sourceThread](const QImage &image) {
+                // 切流或降级为待机线程时，旧线程已排进事件队列的帧必须丢弃，避免串屏或污染新路共享帧。
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit frameReady(image);
+            });
     connect(thread, &LibavDecodeThread::audioPcmReady,
             this, &LibavVideoBackend::handleAudioPcmReady);
     connect(thread, &LibavDecodeThread::hasAudioChanged,
-            this, &AbstractVideoBackend::hasAudioChanged);
+            this, [this, sourceThread](bool hasAudio) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit hasAudioChanged(hasAudio);
+            });
+    connect(thread, &LibavDecodeThread::standbyHasAudioChanged,
+            this, &AbstractVideoBackend::standbyHasAudioChanged);
     connect(thread, &LibavDecodeThread::statusTextChanged,
-            this, &AbstractVideoBackend::statusTextChanged);
+            this, [this, sourceThread](const QString &statusText) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit statusTextChanged(statusText);
+            });
     connect(thread, &LibavDecodeThread::errorTextChanged,
-            this, &AbstractVideoBackend::errorTextChanged);
+            this, [this, sourceThread](const QString &errorText) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit errorTextChanged(errorText);
+            });
     connect(thread, &LibavDecodeThread::framePresentedChanged,
-            this, &AbstractVideoBackend::framePresentedChanged);
+            this, [this, sourceThread](bool presented) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit framePresentedChanged(presented);
+            });
     connect(thread, &LibavDecodeThread::finished,
-            this, &AbstractVideoBackend::finished);
+            this, [this, sourceThread](bool retryable) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit finished(retryable);
+            });
     connect(thread, &LibavDecodeThread::decoderChanged,
-            this, &AbstractVideoBackend::decoderChanged);
+            this, [this, sourceThread](const QString &decoderName) {
+                if (m_decodeThread.data() != sourceThread.data()) {
+                    return;
+                }
+                emit decoderChanged(decoderName);
+            });
+}
+
+void LibavVideoBackend::stopAudioOutputForSource(const QString &sourceKey)
+{
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+    if (sourceKey.isEmpty() || !m_audioOutputs.contains(sourceKey)) {
+        return;
+    }
+    AudioOutputChannel chan = m_audioOutputs.take(sourceKey);
+    chan.io = nullptr;
+    if (chan.sink) {
+        chan.sink->stop();
+        chan.sink->deleteLater();
+        chan.sink = nullptr;
+    }
+#else
+    Q_UNUSED(sourceKey);
+#endif
 }
 
 void LibavVideoBackend::stopAudioOutput()
 {
 #ifdef HOME_GUI_HAS_MULTIMEDIA
-    m_audioIo = nullptr;
-    if (m_audioSink) {
-        m_audioSink->stop();
-        m_audioSink->deleteLater();
-        m_audioSink = nullptr;
+    const auto keys = m_audioOutputs.keys();
+    for (const QString &key : keys) {
+        stopAudioOutputForSource(key);
     }
-    m_audioSinkFormat = QAudioFormat();
-    m_audioSourceRate = 0;
-    m_audioSourceChannels = 0;
 #endif
 }
 
-void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampleRate, int channels)
+void LibavVideoBackend::handleAudioPcmReady(const QString &sourceKey, const QByteArray &pcmData, int sampleRate, int channels)
 {
 #ifdef HOME_GUI_HAS_MULTIMEDIA
-    if (m_audioMuted || !m_activePlaying || !m_networkOnline || pcmData.isEmpty() || sampleRate <= 0 || channels <= 0) {
+    if (!isSourceUnmuted(sourceKey) || !m_activePlaying || !m_networkOnline || pcmData.isEmpty() || sampleRate <= 0 || channels <= 0) {
         return;
     }
 
-    if (!m_audioSink || !m_audioIo || m_audioSourceRate != sampleRate || m_audioSourceChannels != channels) {
-        stopAudioOutput();
+    AudioOutputChannel &chan = m_audioOutputs[sourceKey];
+    if (!chan.sink || !chan.io || chan.sourceRate != sampleRate || chan.sourceChannels != channels) {
+        if (chan.sink) {
+            chan.sink->stop();
+            chan.sink->deleteLater();
+            chan.sink = nullptr;
+        }
+        chan.io = nullptr;
 
         const QAudioDevice device = QMediaDevices::defaultAudioOutput();
         if (device.isNull()) {
+            m_audioOutputs.remove(sourceKey);
             return;
         }
 
@@ -1312,39 +1659,47 @@ void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampl
             }
             if (!device.isFormatSupported(fallback)) {
                 qWarning() << "[LibavVideoBackend] Audio output device does not support Int16 PCM";
+                m_audioOutputs.remove(sourceKey);
                 return;
             }
             targetFmt = fallback;
         }
 
-        m_audioSinkFormat = targetFmt;
-        m_audioSourceRate = sampleRate;
-        m_audioSourceChannels = channels;
-        m_audioSink = new QAudioSink(device, targetFmt, this);
-        m_audioSink->setVolume(1.0);
+        chan.sinkFormat = targetFmt;
+        chan.sourceRate = sampleRate;
+        chan.sourceChannels = channels;
+        chan.sink = new QAudioSink(device, targetFmt, this);
+        chan.sink->setVolume(1.0);
         // 控制约 160ms 的低延迟播放缓冲，避免音画漂移积压
         const int bytesPerSec = targetFmt.sampleRate() * targetFmt.channelCount() * static_cast<int>(sizeof(int16_t));
-        m_audioSink->setBufferSize(qMax(4096, (bytesPerSec * 160) / 1000));
-        m_audioIo = m_audioSink->start();
-        if (!m_audioIo) {
+        chan.sink->setBufferSize(qMax(4096, (bytesPerSec * 160) / 1000));
+        chan.io = chan.sink->start();
+        if (!chan.io) {
             qWarning() << "[LibavVideoBackend] Failed to start QAudioSink";
-            stopAudioOutput();
+            stopAudioOutputForSource(sourceKey);
             return;
         }
-        qInfo() << "[LibavVideoBackend] Started camera audio output: src=" << sampleRate << "Hz/" << channels
+        qInfo() << "[LibavVideoBackend] Started camera audio output:" << QUrl(sourceKey).toDisplayString(QUrl::RemovePassword)
+                << "src=" << sampleRate << "Hz/" << channels
                 << "ch -> sink=" << targetFmt.sampleRate() << "Hz/" << targetFmt.channelCount() << "ch";
     }
 
     QByteArray outPcm = resampleS16Interleaved(pcmData,
                                                sampleRate,
                                                channels,
-                                               m_audioSinkFormat.sampleRate(),
-                                               m_audioSinkFormat.channelCount());
-    if (outPcm.isEmpty() || !m_audioIo || !m_audioSink) {
+                                               chan.sinkFormat.sampleRate(),
+                                               chan.sinkFormat.channelCount());
+    if (outPcm.isEmpty() || !chan.io || !chan.sink) {
         return;
     }
 
-    // 自适应音量增益 + 软限幅：提升摄像头拾音偏轻的下行音量，同时避免爆音
+    // 自适应音量增益 + 软限幅 + 可选对讲闪避
+    const double targetDuck = m_audioDucking ? 0.16 : 1.0;
+    m_duckGain += (targetDuck - m_duckGain) * 0.35;
+    if (std::abs(targetDuck - m_duckGain) < 0.02) {
+        m_duckGain = targetDuck;
+    }
+
     const int outSamples = outPcm.size() / static_cast<int>(sizeof(int16_t));
     if (outSamples > 0) {
         auto *pcm = reinterpret_cast<int16_t *>(outPcm.data());
@@ -1355,10 +1710,13 @@ void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampl
                 peak = absVal;
             }
         }
-        if (peak > 160 && peak < 22000) {
-            const double gain = qMin(2.4, 22000.0 / static_cast<double>(peak));
+        const double agcGain = (peak > 160 && peak < 22000)
+                ? qMin(2.4, 22000.0 / static_cast<double>(peak))
+                : 1.0;
+        const double totalGain = agcGain * m_duckGain;
+        if (std::abs(totalGain - 1.0) > 0.02) {
             for (int i = 0; i < outSamples; ++i) {
-                double v = static_cast<double>(pcm[i]) * gain;
+                double v = static_cast<double>(pcm[i]) * totalGain;
                 if (v > 28000.0) {
                     v = 28000.0 + (v - 28000.0) / (1.0 + (v - 28000.0) / 4767.0);
                 } else if (v < -28000.0) {
@@ -1370,10 +1728,11 @@ void LibavVideoBackend::handleAudioPcmReady(const QByteArray &pcmData, int sampl
     }
 
     // 若缓冲区已满则丢弃多余片段，防止延迟越攒越大
-    if (m_audioSink->bytesFree() >= outPcm.size()) {
-        m_audioIo->write(outPcm);
+    if (chan.sink->bytesFree() >= outPcm.size()) {
+        chan.io->write(outPcm);
     }
 #else
+    Q_UNUSED(sourceKey);
     Q_UNUSED(pcmData);
     Q_UNUSED(sampleRate);
     Q_UNUSED(channels);
@@ -1420,6 +1779,55 @@ void LibavVideoBackend::retireAllStandbyThreads()
     }
 }
 
+void LibavVideoBackend::connectStandbyThread(const QString &key, LibavDecodeThread *thread)
+{
+    m_standbyThreads.insert(key, thread);
+    connect(thread, &LibavDecodeThread::standbyFrameReady,
+            this, &AbstractVideoBackend::standbyFrameReady);
+    connect(thread, &LibavDecodeThread::standbyHasAudioChanged,
+            this, &AbstractVideoBackend::standbyHasAudioChanged);
+    connect(thread, &LibavDecodeThread::audioPcmReady,
+            this, &LibavVideoBackend::handleAudioPcmReady);
+    connect(thread, &QThread::finished, this, [this, key, thread]() {
+        if (m_standbyThreads.value(key) == thread) {
+            m_standbyThreads.remove(key);
+        }
+        thread->deleteLater();
+    });
+}
+
+bool LibavVideoBackend::isSourceUnmuted(const QString &sourceKey) const
+{
+    if (sourceKey.isEmpty()) {
+        return false;
+    }
+    if (m_unmutedSources.contains(sourceKey)) {
+        return true;
+    }
+    return !m_audioMuted && m_decodeThread && m_decodeThread->source().toString() == sourceKey;
+}
+
+void LibavVideoBackend::syncAllThreadAudioStates()
+{
+    if (m_decodeThread) {
+        const QString activeKey = m_decodeThread->source().toString();
+        m_decodeThread->setAudioMuted(!isSourceUnmuted(activeKey));
+    }
+    for (auto it = m_standbyThreads.constBegin(); it != m_standbyThreads.constEnd(); ++it) {
+        if (it.value()) {
+            it.value()->setAudioMuted(!isSourceUnmuted(it.key()));
+        }
+    }
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+    const auto activeAudioKeys = m_audioOutputs.keys();
+    for (const QString &key : activeAudioKeys) {
+        if (!isSourceUnmuted(key)) {
+            stopAudioOutputForSource(key);
+        }
+    }
+#endif
+}
+
 void LibavVideoBackend::demoteCurrentThreadToStandby()
 {
 #if !defined(HOME_GUI_CROSS_COMPILE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
@@ -1437,7 +1845,8 @@ void LibavVideoBackend::demoteCurrentThreadToStandby()
     }
 
     oldThread->disconnect(this);
-    oldThread->setAudioMuted(true);
+    oldThread->setAudioMuted(!m_unmutedSources.contains(key));
+    oldThread->setMultiView(m_multiViewActive);
     oldThread->setStandby(true);
 
     if (m_standbyThreads.contains(key)) {
@@ -1448,15 +1857,7 @@ void LibavVideoBackend::demoteCurrentThreadToStandby()
         retireThread(m_standbyThreads.take(evictKey).data());
     }
 
-    m_standbyThreads.insert(key, oldThread);
-    connect(oldThread, &LibavDecodeThread::standbyFrameReady,
-            this, &AbstractVideoBackend::standbyFrameReady);
-    connect(oldThread, &QThread::finished, this, [this, key, oldThread]() {
-        if (m_standbyThreads.value(key) == oldThread) {
-            m_standbyThreads.remove(key);
-        }
-        oldThread->deleteLater();
-    });
+    connectStandbyThread(key, oldThread);
 #else
     retireCurrentThread();
 #endif
@@ -1478,6 +1879,7 @@ void LibavVideoBackend::ensureStandbyThreads()
             continue;
         }
         if (m_standbyThreads.contains(key) && m_standbyThreads.value(key) && m_standbyThreads.value(key)->isRunning()) {
+            m_standbyThreads.value(key)->setAudioMuted(!m_unmutedSources.contains(key));
             continue;
         }
         if (m_standbyThreads.size() >= 4) {
@@ -1485,16 +1887,9 @@ void LibavVideoBackend::ensureStandbyThreads()
         }
 
         auto *standbyThread = new LibavDecodeThread();
-        m_standbyThreads.insert(key, standbyThread);
-        connect(standbyThread, &LibavDecodeThread::standbyFrameReady,
-                this, &AbstractVideoBackend::standbyFrameReady);
-        connect(standbyThread, &QThread::finished, this, [this, key, standbyThread]() {
-            if (m_standbyThreads.value(key) == standbyThread) {
-                m_standbyThreads.remove(key);
-            }
-            standbyThread->deleteLater();
-        });
-        standbyThread->configure(url, m_lastConfig, m_lastTargetSize, m_networkOnline, true, true);
+        connectStandbyThread(key, standbyThread);
+        standbyThread->setMultiView(m_multiViewActive);
+        standbyThread->configure(url, m_lastConfig, m_lastTargetSize, m_networkOnline, true, !m_unmutedSources.contains(key));
         standbyThread->start();
     }
 #endif
@@ -1505,7 +1900,6 @@ void LibavVideoBackend::start(const QUrl &source, const VideoConfig &config, con
     m_activePlaying = true;
     m_lastConfig = config;
     m_lastTargetSize = targetSize;
-    stopAudioOutput();
 
     const QString targetKey = source.toString();
     if (m_decodeThread && m_decodeThread->isRunning() && m_decodeThread->source().toString() != targetKey) {
@@ -1522,12 +1916,14 @@ void LibavVideoBackend::start(const QUrl &source, const VideoConfig &config, con
             m_decodeThread = promoted;
             connectActiveThread(promoted.data());
             promoted->setTargetSize(targetSize);
-            promoted->setAudioMuted(m_audioMuted);
+            promoted->setAudioMuted(!isSourceUnmuted(targetKey));
+            promoted->setMultiView(false);
             promoted->setStandby(false);
             emit hasAudioChanged(promoted->hasAudioStream());
             qInfo() << "[LibavVideoBackend::start] Promoted standby GOP stream for instant switch:"
                     << source.toDisplayString(QUrl::RemovePassword);
             ensureStandbyThreads();
+            syncAllThreadAudioStates();
             return;
         }
         retireThread(promoted.data());
@@ -1538,9 +1934,10 @@ void LibavVideoBackend::start(const QUrl &source, const VideoConfig &config, con
     auto *thread = new LibavDecodeThread();
     m_decodeThread = thread;
     connectActiveThread(thread);
-    thread->configure(source, config, targetSize, m_networkOnline, false, m_audioMuted);
+    thread->configure(source, config, targetSize, m_networkOnline, false, !isSourceUnmuted(targetKey));
     thread->start();
     ensureStandbyThreads();
+    syncAllThreadAudioStates();
 }
 
 void LibavVideoBackend::stop()
@@ -1581,16 +1978,45 @@ void LibavVideoBackend::setStandbySources(const QList<QUrl> &sources)
     }
 }
 
+void LibavVideoBackend::setMultiViewActive(bool active)
+{
+    if (m_multiViewActive == active) {
+        return;
+    }
+    m_multiViewActive = active;
+    for (const QPointer<LibavDecodeThread> &thread : std::as_const(m_standbyThreads)) {
+        if (thread) {
+            thread->setMultiView(m_multiViewActive);
+        }
+    }
+}
+
+void LibavVideoBackend::setUnmutedSources(const QStringList &sources)
+{
+    QSet<QString> nextSet;
+    for (const QString &s : sources) {
+        const QString trimmed = s.trimmed();
+        if (!trimmed.isEmpty()) {
+            nextSet.insert(trimmed);
+        }
+    }
+    if (m_unmutedSources == nextSet) {
+        return;
+    }
+    m_unmutedSources = nextSet;
+    syncAllThreadAudioStates();
+}
+
 void LibavVideoBackend::setAudioMuted(bool muted)
 {
     if (m_audioMuted == muted) {
         return;
     }
     m_audioMuted = muted;
-    if (m_audioMuted) {
-        stopAudioOutput();
-    }
-    if (m_decodeThread) {
-        m_decodeThread->setAudioMuted(m_audioMuted);
-    }
+    syncAllThreadAudioStates();
+}
+
+void LibavVideoBackend::setAudioDucking(bool ducking)
+{
+    m_audioDucking = ducking;
 }

@@ -158,6 +158,40 @@ void VideoPlayer::setAudioMuted(bool muted)
     emit audioMutedChanged();
 }
 
+bool VideoPlayer::audioDucking() const
+{
+    return m_audioDucking;
+}
+
+void VideoPlayer::setAudioDucking(bool ducking)
+{
+    if (m_audioDucking == ducking) {
+        return;
+    }
+    m_audioDucking = ducking;
+    if (m_videoBackend) {
+        m_videoBackend->setAudioDucking(m_audioDucking);
+    }
+    emit audioDuckingChanged();
+}
+
+bool VideoPlayer::multiView() const
+{
+    return m_multiView;
+}
+
+void VideoPlayer::setMultiView(bool active)
+{
+    if (m_multiView == active) {
+        return;
+    }
+    m_multiView = active;
+    if (m_videoBackend) {
+        m_videoBackend->setMultiViewActive(m_multiView);
+    }
+    emit multiViewChanged();
+}
+
 bool VideoPlayer::hasAudio() const
 {
     return m_hasAudio;
@@ -235,6 +269,17 @@ void VideoPlayer::setStandbySources(const QList<QUrl> &sources)
     }
 }
 
+void VideoPlayer::setUnmutedSources(const QStringList &sources)
+{
+    if (m_unmutedSources == sources) {
+        return;
+    }
+    m_unmutedSources = sources;
+    if (m_videoBackend) {
+        m_videoBackend->setUnmutedSources(m_unmutedSources);
+    }
+}
+
 void VideoPlayer::restartPlayback()
 {
     if (m_autoPlay && m_networkOnline && !m_source.isEmpty()) {
@@ -297,6 +342,8 @@ void VideoPlayer::ensureBackend()
             this, &VideoPlayer::handleBackendFrame);
     connect(m_videoBackend, &AbstractVideoBackend::standbyFrameReady,
             this, &VideoPlayer::standbyFrameReady);
+    connect(m_videoBackend, &AbstractVideoBackend::standbyHasAudioChanged,
+            this, &VideoPlayer::standbyHasAudioChanged);
     connect(m_videoBackend, &AbstractVideoBackend::framePresentedChanged,
             this, &VideoPlayer::setFramePresented);
     connect(m_videoBackend, &AbstractVideoBackend::decoderChanged,
@@ -307,8 +354,13 @@ void VideoPlayer::ensureBackend()
             this, &VideoPlayer::setHasAudio);
     m_videoBackend->setNetworkOnline(m_networkOnline);
     m_videoBackend->setAudioMuted(m_audioMuted);
+    m_videoBackend->setAudioDucking(m_audioDucking);
+    m_videoBackend->setMultiViewActive(m_multiView);
     if (!m_standbySources.isEmpty()) {
         m_videoBackend->setStandbySources(m_standbySources);
+    }
+    if (!m_unmutedSources.isEmpty()) {
+        m_videoBackend->setUnmutedSources(m_unmutedSources);
     }
 }
 

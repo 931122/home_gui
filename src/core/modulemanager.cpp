@@ -80,6 +80,14 @@ void ModuleManager::toggleVideoTalkback()
     }
 }
 
+void ModuleManager::toggleVideoTalkbackForUrl(const QUrl &authRtspUrl)
+{
+    ensureModules();
+    if (m_videoModule != nullptr) {
+        m_videoModule->toggleTalkbackForUrl(authRtspUrl);
+    }
+}
+
 void ModuleManager::stopVideoTalkback()
 {
     if (m_videoModule != nullptr) {

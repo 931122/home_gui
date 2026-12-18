@@ -6,6 +6,8 @@ Item {
     property alias framePresented: videoItem.framePresented
     property alias hasAudio: videoItem.hasAudio
     property bool audioMuted: true
+    property bool multiView: false
+    property var unmutedSources: []
 
     VideoItem {
         id: videoItem
@@ -15,7 +17,13 @@ Item {
         decoder: appController.videoDecoder
         sharedFrameKey: appController.videoSource.toString()
         publishFrames: true
+        multiView: surfaceRoot.multiView
         standbySources: globalState.standbyVideoStreamUrls
+        unmutedSources: (globalState.intercomRecording
+                         || (typeof appController !== "undefined" && (appController.voipActive || appController.isScreenOff)))
+                        ? []
+                        : surfaceRoot.unmutedSources
+        audioDucking: false
         audioMuted: surfaceRoot.audioMuted
                     || globalState.intercomRecording
                     || (typeof appController !== "undefined" && (appController.voipActive || appController.isScreenOff))

@@ -33,6 +33,7 @@ public:
     // 以下接口供前端控制视频相关能力。
     void moveVideoPtz(const QString &direction);
     void toggleVideoTalkback();
+    void toggleVideoTalkbackForUrl(const QUrl &authRtspUrl);
     void stopVideoTalkback();
     void selectCamera(const VideoConfig &videoConfig);
     void triggerHomeAssistantAction(const QString &actionName);

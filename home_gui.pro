@@ -216,7 +216,9 @@ unix:!android:!ios {
 ios {
     QMAKE_INFO_PLIST = ios/Info.plist.in
     QMAKE_ASSET_CATALOGS += ios/Assets.xcassets
-    LIBS += -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework Network -framework Security -framework SystemConfiguration
+    HEADERS += src/modules/video/talkbackaudio_ios.h
+    OBJECTIVE_SOURCES += src/modules/video/talkbackaudio_ios.mm
+    LIBS += -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework Network -framework Security -framework SystemConfiguration -framework AVFoundation -framework AudioToolbox
 }
 
 equals(OUT_PWD, $$PWD) {

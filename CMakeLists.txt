@@ -228,7 +228,10 @@ elseif(IOS)
         src/modules/intercom/backends/agoramediabridge_ios.mm
         src/modules/intercom/audiorecorder_ios.h
         src/modules/intercom/audiorecorder_ios.mm
+        src/modules/video/talkbackaudio_ios.h
+        src/modules/video/talkbackaudio_ios.mm
     )
+    set_source_files_properties(src/modules/video/talkbackaudio_ios.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     target_compile_definitions(home_gui PRIVATE MILINK_USE_APPLE_CRYPTO)
 
     set(IOS_AGORA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios/agora")
@@ -418,6 +421,44 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config.yaml")
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config.yaml.example")
     file(COPY config.yaml.example DESTINATION ${CMAKE_BINARY_DIR})
+endif()
+
+option(BUILD_TESTING "Build unit tests" ON)
+if(BUILD_TESTING AND NOT ANDROID AND NOT IOS AND NOT HOME_GUI_CROSS_COMPILE)
+    find_package(Qt6 COMPONENTS Test QUIET)
+    if(Qt6Test_FOUND)
+        enable_testing()
+
+        add_executable(test_onvif_client
+            tests/test_onvif_client.cpp
+            src/modules/video/onvifclient.cpp
+        )
+        target_include_directories(test_onvif_client PRIVATE src)
+        target_link_libraries(test_onvif_client PRIVATE
+            Qt6::Core
+            Qt6::Network
+            Qt6::Test
+        )
+        add_test(NAME OnvifClientTests COMMAND test_onvif_client)
+
+        add_executable(test_camera_talkback
+            tests/test_camera_talkback.cpp
+            src/modules/video/cameratalkbackclient.cpp
+        )
+        target_include_directories(test_camera_talkback PRIVATE src)
+        target_link_libraries(test_camera_talkback PRIVATE
+            Qt6::Core
+            Qt6::Network
+            Qt6::Test
+        )
+        if(FFMPEG_FOUND)
+            target_link_libraries(test_camera_talkback PRIVATE PkgConfig::FFMPEG)
+        endif()
+        if(Qt6Multimedia_FOUND)
+            target_link_libraries(test_camera_talkback PRIVATE Qt6::Multimedia)
+        endif()
+        add_test(NAME CameraTalkbackTests COMMAND test_camera_talkback)
+    endif()
 endif()
 
 message(STATUS "HOME_GUI_CROSS_COMPILE=${HOME_GUI_CROSS_COMPILE}")

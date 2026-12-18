@@ -20,7 +20,8 @@ static bool s_allowQuit = false;
 class MacCloseToTrayFilter : public QObject
 {
 public:
-    explicit MacCloseToTrayFilter(QObject *parent = nullptr) : QObject(parent) {}
+    explicit MacCloseToTrayFilter(QQuickWindow *targetWindow, QObject *parent = nullptr)
+        : QObject(parent), m_targetWindow(targetWindow) {}
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override
     {
@@ -28,13 +29,17 @@ protected:
             s_allowQuit = true;
             return false;
         }
-        if (event->type() == QEvent::Close && !s_allowQuit) {
+        // Only intercept close events for the main QQuickWindow, never for transient splash/helper windows
+        if (obj == m_targetWindow && event->type() == QEvent::Close && !s_allowQuit) {
             event->ignore();
             PlatformMac::hideMainWindow();
             return true;
         }
         return QObject::eventFilter(obj, event);
     }
+
+private:
+    QPointer<QQuickWindow> m_targetWindow;
 };
 
 } // namespace
@@ -162,7 +167,8 @@ void setupTrayAndWindowBehavior(QObject *rootWindow)
         // 同时监听 qApp 的 QEvent::Quit，确保 Cmd+Q / Dock 退出 / 状态栏退出时正常放行关闭。
         static MacCloseToTrayFilter *s_closeFilter = nullptr;
         if (!s_closeFilter) {
-            s_closeFilter = new MacCloseToTrayFilter(qApp ? static_cast<QObject *>(qApp) : static_cast<QObject *>(s_quickWindow));
+            s_closeFilter = new MacCloseToTrayFilter(s_quickWindow.data(),
+                                                     qApp ? static_cast<QObject *>(qApp) : static_cast<QObject *>(s_quickWindow));
             s_quickWindow->installEventFilter(s_closeFilter);
             if (qApp) {
                 qApp->installEventFilter(s_closeFilter);

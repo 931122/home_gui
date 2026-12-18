@@ -57,7 +57,7 @@ void TalkbackProbeWorker::probeActive(const QUrl &authRtspUrl, quint64 generatio
         return;
     }
     if (!authRtspUrl.isValid() || authRtspUrl.isEmpty() || !CameraTalkbackClient::isAudioCaptureSupported()) {
-        emit talkbackCapabilityChanged(TalkbackCapability{});
+        emit talkbackCapabilityChanged(QString(), TalkbackCapability{});
         return;
     }
 
@@ -65,15 +65,17 @@ void TalkbackProbeWorker::probeActive(const QUrl &authRtspUrl, quint64 generatio
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const auto it = m_cache.constFind(key);
     if (it != m_cache.constEnd() && (nowMs - it->resolvedAtMs) < kOnvifCacheTtlMs) {
-        emit talkbackCapabilityChanged(it->cap);
+        emit cameraTalkbackCapabilityResolved(key, it->cap);
+        emit talkbackCapabilityChanged(key, it->cap);
         return;
     }
 
-    // 切到未探测的摄像头时先清空旧对讲按钮，再在独立线程异步探测，绝不阻塞 VideoWorker 与 PTZ 控制。
-    emit talkbackCapabilityChanged(TalkbackCapability{});
+    // 切到未探测的摄像头时先清空当前页对讲可用标识，再在独立线程异步探测。
+    emit talkbackCapabilityChanged(key, TalkbackCapability{});
 
     const TalkbackCapability cap = CameraTalkbackClient::probe(authRtspUrl, 1500);
     m_cache.insert(key, CachedTalkbackEntry{cap, QDateTime::currentMSecsSinceEpoch()});
+    emit cameraTalkbackCapabilityResolved(key, cap);
 
     if (m_shuttingDown.load(std::memory_order_acquire)) {
         return;
@@ -81,7 +83,7 @@ void TalkbackProbeWorker::probeActive(const QUrl &authRtspUrl, quint64 generatio
     if (generation != 0 && generation != m_activeGeneration.load(std::memory_order_acquire)) {
         return;
     }
-    emit talkbackCapabilityChanged(cap);
+    emit talkbackCapabilityChanged(key, cap);
 }
 
 void TalkbackProbeWorker::prewarmUrls(const QStringList &urls, quint64 generation)
@@ -99,10 +101,33 @@ void TalkbackProbeWorker::prewarmUrls(const QStringList &urls, quint64 generatio
         }
         const auto it = m_cache.constFind(urlStr);
         if (it != m_cache.constEnd() && (nowMs - it->resolvedAtMs) < kOnvifCacheTtlMs) {
+            emit cameraTalkbackCapabilityResolved(urlStr, it->cap);
             continue;
         }
         const TalkbackCapability cap = CameraTalkbackClient::probe(QUrl(urlStr), 1500);
         m_cache.insert(urlStr, CachedTalkbackEntry{cap, QDateTime::currentMSecsSinceEpoch()});
+        emit cameraTalkbackCapabilityResolved(urlStr, cap);
+    }
+}
+
+void TalkbackProbeWorker::probeUrl(const QUrl &authRtspUrl)
+{
+    if (m_shuttingDown.load(std::memory_order_acquire)
+        || !authRtspUrl.isValid() || authRtspUrl.isEmpty()
+        || !CameraTalkbackClient::isAudioCaptureSupported()) {
+        return;
+    }
+    const QString key = authRtspUrl.toString();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const auto it = m_cache.constFind(key);
+    if (it != m_cache.constEnd() && (nowMs - it->resolvedAtMs) < kOnvifCacheTtlMs) {
+        emit cameraTalkbackCapabilityResolved(key, it->cap);
+        return;
+    }
+    const TalkbackCapability cap = CameraTalkbackClient::probe(authRtspUrl, 1500);
+    m_cache.insert(key, CachedTalkbackEntry{cap, QDateTime::currentMSecsSinceEpoch()});
+    if (!m_shuttingDown.load(std::memory_order_acquire)) {
+        emit cameraTalkbackCapabilityResolved(key, cap);
     }
 }
 
@@ -139,7 +164,7 @@ void VideoWorker::initialize(const VideoConfig &config, quint64 generation)
     if (generation != 0 && generation != m_generation.load(std::memory_order_acquire)) {
         return;
     }
-    if (m_inOnvifCall) {
+    if (m_inOnvifCall || m_inPtzCall) {
         abort();
         QMetaObject::invokeMethod(this, [this, config, generation]() {
             initialize(config, generation);
@@ -199,15 +224,21 @@ void VideoWorker::initialize(const VideoConfig &config, quint64 generation)
     const QString cacheKey = onvifCacheKey(config);
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const auto cachedIt = m_onvifCache.constFind(cacheKey);
-    if (cachedIt != m_onvifCache.constEnd()
-        && !cachedIt->info.streamUri.isEmpty()
-        && (nowMs - cachedIt->resolvedAtMs) < kOnvifCacheTtlMs) {
+    const bool hasCachedEntry = (cachedIt != m_onvifCache.constEnd() && !cachedIt->info.streamUri.isEmpty());
+    const OnvifStreamInfo cachedInfo = hasCachedEntry ? cachedIt->info : OnvifStreamInfo{};
+    if (hasCachedEntry && (nowMs - cachedIt->resolvedAtMs) < kOnvifCacheTtlMs) {
         qInfo() << "[VideoWorker::initialize] Using cached ONVIF stream:"
-                << QUrl(cachedIt->info.streamUri).toDisplayString(QUrl::RemovePassword)
-                << "profileToken:" << cachedIt->info.profileToken
-                << "ptzZoomAvailable:" << cachedIt->info.ptzZoomAvailable;
-        applyResolvedOnvif(cachedIt->info, generation);
+                << QUrl(cachedInfo.streamUri).toDisplayString(QUrl::RemovePassword)
+                << "profileToken:" << cachedInfo.profileToken
+                << "ptzZoomAvailable:" << cachedInfo.ptzZoomAvailable;
+        applyResolvedOnvif(cachedInfo, generation);
         return;
+    }
+
+    // 缓存未命中且即将发起网络探测期间，先禁用旧摄像头的 PTZ，避免误操作。
+    if (!hasCachedEntry) {
+        emit ptzAvailabilityChanged(false);
+        emit ptzZoomAvailabilityChanged(false);
     }
 
     qInfo() << "[VideoWorker::initialize] Resolving stream via ONVIF for:" << cameraUrl.toString();
@@ -218,6 +249,12 @@ void VideoWorker::initialize(const VideoConfig &config, quint64 generation)
     if (!resolved) {
         if (generation != 0 && generation != m_generation.load(std::memory_order_acquire)) {
             qInfo() << "[VideoWorker::initialize] Superseded by newer camera switch, ignoring aborted ONVIF result";
+            return;
+        }
+        if (hasCachedEntry) {
+            qWarning() << "[VideoWorker::initialize] ONVIF refresh failed, reusing cached profile/PTZ for:"
+                       << cameraUrl.toString();
+            applyResolvedOnvif(cachedInfo, generation);
             return;
         }
         qWarning() << "[VideoWorker::initialize] ONVIF resolveStream failed for:" << cameraUrl.toString();
@@ -325,8 +362,12 @@ void VideoWorker::prewarmOnvifCameras(const QList<VideoConfig> &cameras, quint64
 
 void VideoWorker::abort()
 {
+    m_ptzQueue.clear();
     if (m_onvifClient) {
         m_onvifClient->abortCurrentReply();
+    }
+    if (m_ptzClient) {
+        m_ptzClient->abortCurrentReply();
     }
 }
 
@@ -402,8 +443,11 @@ void VideoWorker::drainPtzQueue()
         const QString token = m_profileToken;
         const QString ptzUrl = m_ptzServiceUrl;
         QString errorMessage;
+        const bool isStopCommand = (command == QStringLiteral("stop")
+                                    || command == QStringLiteral("stop_pantilt")
+                                    || command == QStringLiteral("stop_zoom"));
         if (!m_ptzClient->sendPtzCommand(cfg, token, ptzUrl, command, errorMessage)) {
-            if (command == QStringLiteral("stop")) {
+            if (isStopCommand) {
                 emit ptzStatusChanged(tr("PTZ stop failed: %1").arg(errorMessage));
             } else if (command == QStringLiteral("home")) {
                 emit ptzStatusChanged(tr("PTZ home failed: %1").arg(errorMessage));
@@ -416,7 +460,7 @@ void VideoWorker::drainPtzQueue()
             continue;
         }
 
-        if (command == QStringLiteral("stop")) {
+        if (isStopCommand) {
             emit ptzStatusChanged(tr("PTZ stopped"));
         } else if (command == QStringLiteral("home")) {
             emit ptzStatusChanged(tr("PTZ moving home"));
@@ -448,7 +492,6 @@ VideoModule::VideoModule(GlobalState *globalState, QObject *parent)
     : IModule(globalState, parent)
     , m_worker(new VideoWorker)
     , m_talkbackProbeWorker(new TalkbackProbeWorker)
-    , m_talkbackClient(new CameraTalkbackClient(this))
 {
     qRegisterMetaType<TalkbackCapability>("TalkbackCapability");
 
@@ -474,20 +517,25 @@ VideoModule::VideoModule(GlobalState *globalState, QObject *parent)
     connect(m_worker, &VideoWorker::prewarmTalkbackRequested,
             m_talkbackProbeWorker, &TalkbackProbeWorker::prewarmUrls, Qt::QueuedConnection);
 
-    connect(m_talkbackProbeWorker, &TalkbackProbeWorker::talkbackCapabilityChanged, this, [this, globalState](const TalkbackCapability &capability) {
-        const bool streamChanged = (m_activeTalkbackCap.streamUrl != capability.streamUrl);
+    connect(m_talkbackProbeWorker, &TalkbackProbeWorker::cameraTalkbackCapabilityResolved, this,
+            [this, globalState](const QString &urlKey, const TalkbackCapability &capability) {
+        m_probedTalkbackCaps.insert(urlKey, capability);
+        if (globalState) {
+            globalState->setResolvedCameraTalkback(urlKey, capability.isSupported());
+        }
+        if (m_pendingTalkbackStartKeys.remove(urlKey) && capability.isSupported()) {
+            startTalkbackForKey(urlKey, capability);
+        }
+    });
+
+    connect(m_talkbackProbeWorker, &TalkbackProbeWorker::talkbackCapabilityChanged, this,
+            [this, globalState](const QString &urlKey, const TalkbackCapability &capability) {
+        m_activeStreamKey = urlKey;
         m_activeTalkbackCap = capability;
         if (globalState) {
             globalState->setTalkbackAvailable(capability.isSupported());
         }
-        if (m_talkbackClient && m_talkbackClient->isActive() && (!capability.isSupported() || streamChanged)) {
-            m_talkbackClient->stop();
-        }
     });
-
-    connect(m_talkbackClient, &CameraTalkbackClient::activeChanged, globalState, &GlobalState::setTalkbackActive);
-    connect(m_talkbackClient, &CameraTalkbackClient::statusChanged, globalState, &GlobalState::setTalkbackStatus);
-    connect(m_talkbackClient, &CameraTalkbackClient::errorOccurred, globalState, &GlobalState::setTalkbackStatus);
 
     // 小爱对讲或 VoIP 通话占用麦克风时，自动停止摄像头语音对讲。
     connect(globalState, &GlobalState::intercomRecordingChanged, this, [this, globalState]() {
@@ -550,7 +598,7 @@ void VideoModule::start()
 
 void VideoModule::switchConfig(const VideoConfig &videoConfig)
 {
-    stopTalkback();
+    // 切换当前控制/查看的摄像头时，不强制关闭已开启的对讲通道，允许跨路同时保持声音与对讲。
     m_config = videoConfig;
     if (!m_worker) {
         return;
@@ -592,29 +640,121 @@ void VideoModule::movePtz(const QString &direction)
                               Q_ARG(QString, direction));
 }
 
-void VideoModule::toggleTalkback()
+void VideoModule::syncTalkbackGlobalState()
 {
-    if (!m_talkbackClient) {
+    GlobalState *gs = globalState();
+    if (!gs) {
         return;
     }
-    if (m_talkbackClient->isActive()) {
-        stopTalkback();
-    } else {
-        startTalkback();
+    QStringList activeUrls;
+    bool anySpeaking = false;
+    for (auto it = m_talkbackClients.constBegin(); it != m_talkbackClients.constEnd(); ++it) {
+        CameraTalkbackClient *client = it.value();
+        if (client && client->isActive()) {
+            activeUrls.append(it.key());
+            anySpeaking = anySpeaking || client->localSpeaking();
+        }
+    }
+    gs->setActiveTalkbackUrls(activeUrls);
+    gs->setTalkbackActive(!activeUrls.isEmpty());
+    gs->setTalkbackSpeaking(anySpeaking);
+}
+
+void VideoModule::startTalkbackForKey(const QString &urlKey, const TalkbackCapability &cap)
+{
+    if (urlKey.isEmpty() || !cap.isSupported()) {
+        return;
+    }
+    CameraTalkbackClient *client = m_talkbackClients.value(urlKey, nullptr);
+    if (!client) {
+        client = new CameraTalkbackClient(this);
+        m_talkbackClients.insert(urlKey, client);
+        connect(client, &CameraTalkbackClient::activeChanged, this, [this](bool) {
+            syncTalkbackGlobalState();
+        });
+        connect(client, &CameraTalkbackClient::localSpeakingChanged, this, [this](bool) {
+            syncTalkbackGlobalState();
+        });
+        connect(client, &CameraTalkbackClient::statusChanged, this, [this](const QString &status) {
+            if (globalState()) {
+                globalState()->setTalkbackStatus(status);
+            }
+        });
+        connect(client, &CameraTalkbackClient::errorOccurred, this, [this](const QString &err) {
+            if (globalState()) {
+                globalState()->setTalkbackStatus(err);
+            }
+            syncTalkbackGlobalState();
+        });
+    }
+    if (!client->isActive()) {
+        client->start(cap);
+    }
+    syncTalkbackGlobalState();
+}
+
+void VideoModule::toggleTalkback()
+{
+    if (m_activeStreamKey.isEmpty()) {
+        return;
+    }
+    toggleTalkbackForUrl(QUrl(m_activeStreamKey));
+}
+
+void VideoModule::toggleTalkbackForUrl(const QUrl &authRtspUrl)
+{
+    if (!authRtspUrl.isValid() || authRtspUrl.isEmpty()) {
+        return;
+    }
+    const QString key = authRtspUrl.toString();
+    CameraTalkbackClient *existing = m_talkbackClients.value(key, nullptr);
+    if (existing && existing->isActive()) {
+        stopTalkbackForKey(key);
+        return;
+    }
+    if (m_probedTalkbackCaps.contains(key)) {
+        const TalkbackCapability cap = m_probedTalkbackCaps.value(key);
+        if (cap.isSupported()) {
+            startTalkbackForKey(key, cap);
+            return;
+        }
+    }
+    if (key == m_activeStreamKey && m_activeTalkbackCap.isSupported()) {
+        startTalkbackForKey(key, m_activeTalkbackCap);
+        return;
+    }
+    if (m_talkbackProbeWorker) {
+        m_pendingTalkbackStartKeys.insert(key);
+        QMetaObject::invokeMethod(m_talkbackProbeWorker, "probeUrl", Qt::QueuedConnection,
+                                  Q_ARG(QUrl, authRtspUrl));
     }
 }
 
 void VideoModule::startTalkback()
 {
-    if (!m_talkbackClient || !m_activeTalkbackCap.isSupported()) {
-        return;
+    if (!m_activeStreamKey.isEmpty() && m_activeTalkbackCap.isSupported()) {
+        startTalkbackForKey(m_activeStreamKey, m_activeTalkbackCap);
     }
-    m_talkbackClient->start(m_activeTalkbackCap);
+}
+
+void VideoModule::stopTalkbackForKey(const QString &urlKey)
+{
+    m_pendingTalkbackStartKeys.remove(urlKey);
+    CameraTalkbackClient *client = m_talkbackClients.value(urlKey, nullptr);
+    if (client) {
+        client->stop();
+    }
+    syncTalkbackGlobalState();
 }
 
 void VideoModule::stopTalkback()
 {
-    if (m_talkbackClient) {
-        m_talkbackClient->stop();
+    m_pendingTalkbackStartKeys.clear();
+    const auto clients = m_talkbackClients.values();
+    for (CameraTalkbackClient *client : clients) {
+        if (client) {
+            client->stop();
+        }
     }
+    syncTalkbackGlobalState();
 }

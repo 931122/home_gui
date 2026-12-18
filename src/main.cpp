@@ -592,14 +592,76 @@ int main(int argc, char *argv[])
         rootWindow->showFullScreen();
 #else
         if (PlatformHelper::isDesktopEnvironment()) {
-            rootWindow->setTitle(QStringLiteral("智能中控 (800x480)"));
-            if (QScreen *screen = QGuiApplication::primaryScreen()) {
-                const QRect avail = screen->availableGeometry();
-                const int x = avail.x() + qMax(0, (avail.width() - rootWindow->width()) / 2);
-                const int y = avail.y() + qMax(0, (avail.height() - rootWindow->height()) / 2);
-                rootWindow->setX(x);
-                rootWindow->setY(y);
+            rootWindow->setTitle(QStringLiteral("智能中控"));
+            rootWindow->setMinimumSize(QSize(800, 480));
+
+            QSettings windowSettings(QStringLiteral("home_gui"), QStringLiteral("home_gui"));
+            QScreen *primary = QGuiApplication::primaryScreen();
+            QScreen *targetScreen = primary;
+            const bool hasSavedPos = windowSettings.contains(QStringLiteral("window/x"))
+                    && windowSettings.contains(QStringLiteral("window/y"));
+            int targetX = windowSettings.value(QStringLiteral("window/x"), 0).toInt();
+            int targetY = windowSettings.value(QStringLiteral("window/y"), 0).toInt();
+            bool posVisible = false;
+            if (hasSavedPos) {
+                const QPoint probe(targetX + 40, targetY + 40);
+                for (QScreen *screen : QGuiApplication::screens()) {
+                    if (screen && screen->availableGeometry().contains(probe)) {
+                        targetScreen = screen;
+                        posVisible = true;
+                        break;
+                    }
+                }
             }
+
+            const QRect avail = targetScreen ? targetScreen->availableGeometry() : QRect(0, 0, 1280, 800);
+            const int defaultW = qBound(800, 1080, qMax(800, avail.width() - 40));
+            const int defaultH = qBound(480, 660, qMax(480, avail.height() - 60));
+
+            int targetW = windowSettings.value(QStringLiteral("window/width"), defaultW).toInt();
+            int targetH = windowSettings.value(QStringLiteral("window/height"), defaultH).toInt();
+            targetW = qBound(800, targetW, qMax(800, avail.width()));
+            targetH = qBound(480, targetH, qMax(480, avail.height()));
+            rootWindow->resize(targetW, targetH);
+
+            if (!posVisible) {
+                targetX = avail.x() + qMax(0, (avail.width() - targetW) / 2);
+                targetY = avail.y() + qMax(0, (avail.height() - targetH) / 2);
+            }
+            rootWindow->setPosition(targetX, targetY);
+
+            auto *saveGeomTimer = new QTimer(rootWindow);
+            saveGeomTimer->setSingleShot(true);
+            saveGeomTimer->setInterval(350);
+            auto persistGeometry = [rootWindow]() {
+                if (!rootWindow || !rootWindow->isVisible()
+                    || rootWindow->visibility() != QWindow::Windowed) {
+                    return;
+                }
+                if (rootWindow->width() < 800 || rootWindow->height() < 480) {
+                    return;
+                }
+                QSettings s(QStringLiteral("home_gui"), QStringLiteral("home_gui"));
+                s.setValue(QStringLiteral("window/x"), rootWindow->x());
+                s.setValue(QStringLiteral("window/y"), rootWindow->y());
+                s.setValue(QStringLiteral("window/width"), rootWindow->width());
+                s.setValue(QStringLiteral("window/height"), rootWindow->height());
+            };
+            QObject::connect(saveGeomTimer, &QTimer::timeout, rootWindow, persistGeometry);
+            QObject::connect(rootWindow, &QQuickWindow::widthChanged, saveGeomTimer, [saveGeomTimer]() {
+                saveGeomTimer->start();
+            });
+            QObject::connect(rootWindow, &QQuickWindow::heightChanged, saveGeomTimer, [saveGeomTimer]() {
+                saveGeomTimer->start();
+            });
+            QObject::connect(rootWindow, &QQuickWindow::xChanged, saveGeomTimer, [saveGeomTimer]() {
+                saveGeomTimer->start();
+            });
+            QObject::connect(rootWindow, &QQuickWindow::yChanged, saveGeomTimer, [saveGeomTimer]() {
+                saveGeomTimer->start();
+            });
+            QObject::connect(&app, &QGuiApplication::aboutToQuit, rootWindow, persistGeometry);
+
             rootWindow->show();
             rootWindow->raise();
         }

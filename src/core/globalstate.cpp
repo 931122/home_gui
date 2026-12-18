@@ -30,6 +30,11 @@ QString GlobalState::resolvedCameraPreviewUrl(const QString &cameraUrl) const
     return m_resolvedCameraPreviews.value(cameraUrl.trimmed());
 }
 
+bool GlobalState::resolvedCameraTalkback(const QString &streamUrl) const
+{
+    return m_resolvedCameraTalkback.value(streamUrl.trimmed(), false);
+}
+
 bool GlobalState::onvifAvailable() const
 {
     return m_onvifAvailable;
@@ -130,9 +135,19 @@ bool GlobalState::talkbackActive() const
     return m_talkbackActive;
 }
 
+bool GlobalState::talkbackSpeaking() const
+{
+    return m_talkbackSpeaking;
+}
+
 QString GlobalState::talkbackStatus() const
 {
     return m_talkbackStatus;
+}
+
+QStringList GlobalState::activeTalkbackUrls() const
+{
+    return m_activeTalkbackUrls;
 }
 
 bool GlobalState::reducedEffects() const
@@ -199,6 +214,19 @@ void GlobalState::setResolvedCameraPreviewUrl(const QString &cameraUrl, const QS
         return;
     }
     m_resolvedCameraPreviews.insert(key, val);
+    emit resolvedCameraStreamsChanged();
+}
+
+void GlobalState::setResolvedCameraTalkback(const QString &streamUrl, bool supported)
+{
+    const QString key = streamUrl.trimmed();
+    if (key.isEmpty()) {
+        return;
+    }
+    if (m_resolvedCameraTalkback.contains(key) && m_resolvedCameraTalkback.value(key) == supported) {
+        return;
+    }
+    m_resolvedCameraTalkback.insert(key, supported);
     emit resolvedCameraStreamsChanged();
 }
 
@@ -375,10 +403,26 @@ void GlobalState::setTalkbackAvailable(bool available)
 
 void GlobalState::setTalkbackActive(bool active)
 {
-    if (m_talkbackActive == active) {
+    bool changed = false;
+    if (m_talkbackActive != active) {
+        m_talkbackActive = active;
+        changed = true;
+    }
+    if (!m_talkbackActive && m_talkbackSpeaking) {
+        m_talkbackSpeaking = false;
+        changed = true;
+    }
+    if (changed) {
+        emit talkbackStateChanged();
+    }
+}
+
+void GlobalState::setTalkbackSpeaking(bool speaking)
+{
+    if (m_talkbackSpeaking == speaking) {
         return;
     }
-    m_talkbackActive = active;
+    m_talkbackSpeaking = speaking;
     emit talkbackStateChanged();
 }
 
@@ -388,6 +432,15 @@ void GlobalState::setTalkbackStatus(const QString &status)
         return;
     }
     m_talkbackStatus = status;
+    emit talkbackStateChanged();
+}
+
+void GlobalState::setActiveTalkbackUrls(const QStringList &urls)
+{
+    if (m_activeTalkbackUrls == urls) {
+        return;
+    }
+    m_activeTalkbackUrls = urls;
     emit talkbackStateChanged();
 }
 

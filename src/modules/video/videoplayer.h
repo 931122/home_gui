@@ -38,6 +38,10 @@ public:
     QString activeDecoder() const;
     bool audioMuted() const;
     void setAudioMuted(bool muted);
+    bool audioDucking() const;
+    void setAudioDucking(bool ducking);
+    bool multiView() const;
+    void setMultiView(bool active);
     bool hasAudio() const;
 
 public slots:
@@ -45,6 +49,7 @@ public slots:
     void stop();
     void setTargetSize(const QSize &targetSize);
     void setStandbySources(const QList<QUrl> &sources);
+    void setUnmutedSources(const QStringList &sources);
 
 signals:
     void sourceChanged();
@@ -56,7 +61,10 @@ signals:
     void framePresentedChanged();
     void frameReady(const QImage &image);
     void standbyFrameReady(const QString &sourceKey, const QImage &image);
+    void standbyHasAudioChanged(const QString &sourceKey, bool hasAudio);
     void audioMutedChanged();
+    void audioDuckingChanged();
+    void multiViewChanged();
     void hasAudioChanged();
 
 private slots:
@@ -79,9 +87,12 @@ private:
     bool m_networkOnline = true;
     bool m_framePresented = false;
     bool m_audioMuted = true;
+    bool m_audioDucking = false;
+    bool m_multiView = false;
     bool m_hasAudio = false;
     QSize m_targetSize = QSize(640, 360);
     QList<QUrl> m_standbySources;
+    QStringList m_unmutedSources;
     QTimer m_restartTimer;
     AbstractVideoBackend *m_videoBackend = nullptr;
     bool m_stopRequested = true;

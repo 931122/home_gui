@@ -13,6 +13,24 @@
 
 namespace {
 
+constexpr int kOnvifSoapTimeoutMs = 4000;
+constexpr int kOnvifPanTiltTimeoutMs = 5000;
+constexpr int kOnvifZoomTimeoutMs = 8000;
+
+bool isTransientOnvifNetworkError(QNetworkReply::NetworkError error)
+{
+    switch (error) {
+    case QNetworkReply::RemoteHostClosedError:
+    case QNetworkReply::TimeoutError:
+    case QNetworkReply::TemporaryNetworkFailureError:
+    case QNetworkReply::NetworkSessionFailedError:
+    case QNetworkReply::UnknownNetworkError:
+        return true;
+    default:
+        return false;
+    }
+}
+
 QString escapeXml(const QString &value)
 {
     QString result = value;
@@ -84,44 +102,69 @@ QString findElementText(const QByteArray &xml, const QString &localName)
 
 QHash<QString, QString> parseCapabilities(const QByteArray &xml)
 {
-    QHash<QString, QString> result;
-    QXmlStreamReader reader(xml);
-    QString currentService;
-
-    while (!reader.atEnd()) {
-        reader.readNext();
-        if (!reader.isStartElement()) {
-            continue;
-        }
-
-        const QString name = reader.name().toString();
-        if (name == QStringLiteral("Media")
-            || name == QStringLiteral("Media2")
-            || name == QStringLiteral("PTZ")) {
-            currentService = name;
-        } else if (name == QStringLiteral("XAddr") && !currentService.isEmpty()) {
-            result.insert(currentService, reader.readElementText());
-            currentService.clear();
-        }
-    }
-
-    return result;
+    return OnvifClient::parseCapabilities(xml);
 }
 
-struct OnvifProfileInfo
+bool parseNodesZoomSupport(const QByteArray &xml)
 {
-    QString token;
-    QString name;
-    int width = 0;
-    int height = 0;
-    bool zoomSupported = false;
-};
+    return OnvifClient::parseNodesZoomSupport(xml);
+}
 
-struct SelectedOnvifProfile
+QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
 {
-    QString token;
-    QString uiProfile;
-};
+    return OnvifClient::parseProfiles(xml);
+}
+
+bool profileNameLooksMinor(const QString &name)
+{
+    const QString lowerName = name.trimmed().toLower();
+    return lowerName.contains(QStringLiteral("minor"))
+            || lowerName.contains(QStringLiteral("sub"))
+            || lowerName.contains(QStringLiteral("secondary"));
+}
+
+bool profileNameLooksMain(const QString &name)
+{
+    const QString lowerName = name.trimmed().toLower();
+    return lowerName.contains(QStringLiteral("main"))
+            || lowerName.contains(QStringLiteral("primary"));
+}
+
+qint64 profileArea(const OnvifProfileInfo &profile)
+{
+    return qint64(qMax(0, profile.width)) * qMax(0, profile.height);
+}
+
+SelectedOnvifProfile selectLargestProfile(const QList<OnvifProfileInfo> &profiles)
+{
+    int selectedIndex = 0;
+    qint64 selectedArea = profileArea(profiles.first());
+    for (int index = 1; index < profiles.size(); ++index) {
+        const qint64 area = profileArea(profiles.at(index));
+        if (area > selectedArea) {
+            selectedArea = area;
+            selectedIndex = index;
+        }
+    }
+    return {profiles.at(selectedIndex).token, QStringLiteral("main")};
+}
+
+SelectedOnvifProfile selectSmallestProfile(const QList<OnvifProfileInfo> &profiles)
+{
+    int selectedIndex = profiles.size() - 1;
+    qint64 selectedArea = profileArea(profiles.at(selectedIndex));
+    for (int index = 0; index < profiles.size(); ++index) {
+        const qint64 area = profileArea(profiles.at(index));
+        if (area <= 0) {
+            continue;
+        }
+        if (selectedArea <= 0 || area < selectedArea) {
+            selectedArea = area;
+            selectedIndex = index;
+        }
+    }
+    return {profiles.at(selectedIndex).token, QStringLiteral("minor")};
+}
 
 bool hasValidZoomRange(QXmlStreamReader &reader, const QString &containerName)
 {
@@ -170,7 +213,63 @@ bool hasValidZoomRange(QXmlStreamReader &reader, const QString &containerName)
     return hasMin && hasMax && (maxValue > minValue);
 }
 
-bool parseNodesZoomSupport(const QByteArray &xml)
+SelectedOnvifProfile selectProfileToken(const QList<OnvifProfileInfo> &profiles, const QString &profilePreference)
+{
+    return OnvifClient::selectProfileToken(profiles, profilePreference);
+}
+
+bool supportsProfileSwitch(const QList<OnvifProfileInfo> &profiles)
+{
+    return OnvifClient::supportsProfileSwitch(profiles);
+}
+
+QUrl cameraUrlFromConfig(const VideoConfig &config)
+{
+    return QUrl::fromUserInput(config.url.trimmed());
+}
+
+} // namespace
+
+OnvifClient::OnvifClient(QObject *parent)
+    : QObject(parent)
+{
+}
+
+bool OnvifClient::isOnvifUrl(const QUrl &url)
+{
+    const QString scheme = url.scheme().trimmed().toLower();
+    return scheme == QStringLiteral("onvif")
+            || scheme == QStringLiteral("http")
+            || scheme == QStringLiteral("https");
+}
+
+QHash<QString, QString> OnvifClient::parseCapabilities(const QByteArray &xml)
+{
+    QHash<QString, QString> result;
+    QXmlStreamReader reader(xml);
+    QString currentService;
+
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (!reader.isStartElement()) {
+            continue;
+        }
+
+        const QString name = reader.name().toString();
+        if (name == QStringLiteral("Media")
+            || name == QStringLiteral("Media2")
+            || name == QStringLiteral("PTZ")) {
+            currentService = name;
+        } else if (name == QStringLiteral("XAddr") && !currentService.isEmpty()) {
+            result.insert(currentService, reader.readElementText());
+            currentService.clear();
+        }
+    }
+
+    return result;
+}
+
+bool OnvifClient::parseNodesZoomSupport(const QByteArray &xml)
 {
     QXmlStreamReader reader(xml);
     while (!reader.atEnd()) {
@@ -190,7 +289,7 @@ bool parseNodesZoomSupport(const QByteArray &xml)
     return false;
 }
 
-QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
+QList<OnvifProfileInfo> OnvifClient::parseProfiles(const QByteArray &xml)
 {
     QList<OnvifProfileInfo> profiles;
     QXmlStreamReader reader(xml);
@@ -255,58 +354,8 @@ QList<OnvifProfileInfo> parseProfiles(const QByteArray &xml)
     return profiles;
 }
 
-bool profileNameLooksMinor(const QString &name)
-{
-    const QString lowerName = name.trimmed().toLower();
-    return lowerName.contains(QStringLiteral("minor"))
-            || lowerName.contains(QStringLiteral("sub"))
-            || lowerName.contains(QStringLiteral("secondary"));
-}
-
-bool profileNameLooksMain(const QString &name)
-{
-    const QString lowerName = name.trimmed().toLower();
-    return lowerName.contains(QStringLiteral("main"))
-            || lowerName.contains(QStringLiteral("primary"));
-}
-
-qint64 profileArea(const OnvifProfileInfo &profile)
-{
-    return qint64(qMax(0, profile.width)) * qMax(0, profile.height);
-}
-
-SelectedOnvifProfile selectLargestProfile(const QList<OnvifProfileInfo> &profiles)
-{
-    int selectedIndex = 0;
-    qint64 selectedArea = profileArea(profiles.first());
-    for (int index = 1; index < profiles.size(); ++index) {
-        const qint64 area = profileArea(profiles.at(index));
-        if (area > selectedArea) {
-            selectedArea = area;
-            selectedIndex = index;
-        }
-    }
-    return {profiles.at(selectedIndex).token, QStringLiteral("main")};
-}
-
-SelectedOnvifProfile selectSmallestProfile(const QList<OnvifProfileInfo> &profiles)
-{
-    int selectedIndex = profiles.size() - 1;
-    qint64 selectedArea = profileArea(profiles.at(selectedIndex));
-    for (int index = 0; index < profiles.size(); ++index) {
-        const qint64 area = profileArea(profiles.at(index));
-        if (area <= 0) {
-            continue;
-        }
-        if (selectedArea <= 0 || area < selectedArea) {
-            selectedArea = area;
-            selectedIndex = index;
-        }
-    }
-    return {profiles.at(selectedIndex).token, QStringLiteral("minor")};
-}
-
-SelectedOnvifProfile selectProfileToken(const QList<OnvifProfileInfo> &profiles, const QString &profilePreference)
+SelectedOnvifProfile OnvifClient::selectProfileToken(const QList<OnvifProfileInfo> &profiles,
+                                                       const QString &profilePreference)
 {
     if (profiles.isEmpty()) {
         return {};
@@ -358,7 +407,7 @@ SelectedOnvifProfile selectProfileToken(const QList<OnvifProfileInfo> &profiles,
     return selectLargestProfile(profiles);
 }
 
-bool supportsProfileSwitch(const QList<OnvifProfileInfo> &profiles)
+bool OnvifClient::supportsProfileSwitch(const QList<OnvifProfileInfo> &profiles)
 {
     bool hasMain = false;
     bool hasMinor = false;
@@ -369,24 +418,66 @@ bool supportsProfileSwitch(const QList<OnvifProfileInfo> &profiles)
     return (hasMain && hasMinor) || profiles.size() > 1;
 }
 
-QUrl cameraUrlFromConfig(const VideoConfig &config)
+QString OnvifClient::extractSoapFault(const QByteArray &xml)
 {
-    return QUrl::fromUserInput(config.url.trimmed());
-}
+    if (xml.trimmed().isEmpty()) {
+        return QString();
+    }
 
-} // namespace
+    QXmlStreamReader reader(xml);
+    bool inFault = false;
+    QString faultCode;
+    QString faultReason;
+    int faultDepth = 0;
 
-OnvifClient::OnvifClient(QObject *parent)
-    : QObject(parent)
-{
-}
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (reader.isStartElement()) {
+            const QString name = reader.name().toString();
+            if (!inFault) {
+                if (name == QStringLiteral("Fault")) {
+                    inFault = true;
+                    faultDepth = 0;
+                }
+                continue;
+            }
+            ++faultDepth;
+            if (name == QStringLiteral("Value") || name == QStringLiteral("faultcode")) {
+                const QString text = reader.readElementText().trimmed();
+                --faultDepth;
+                if (!text.isEmpty() && faultCode.isEmpty()) {
+                    faultCode = text;
+                }
+            } else if (name == QStringLiteral("Text") || name == QStringLiteral("faultstring")) {
+                const QString text = reader.readElementText().trimmed();
+                --faultDepth;
+                if (!text.isEmpty() && faultReason.isEmpty()) {
+                    faultReason = text;
+                }
+            }
+        } else if (reader.isEndElement() && inFault) {
+            if (reader.name().toString() == QStringLiteral("Fault") && faultDepth == 0) {
+                break;
+            }
+            if (faultDepth > 0) {
+                --faultDepth;
+            }
+        }
+    }
 
-bool OnvifClient::isOnvifUrl(const QUrl &url)
-{
-    const QString scheme = url.scheme().trimmed().toLower();
-    return scheme == QStringLiteral("onvif")
-            || scheme == QStringLiteral("http")
-            || scheme == QStringLiteral("https");
+    if (!inFault) {
+        return QString();
+    }
+    if (!faultReason.isEmpty() && !faultCode.isEmpty()) {
+        return QStringLiteral("%1 (%2)").arg(faultReason, faultCode);
+    }
+    if (!faultReason.isEmpty()) {
+        return faultReason;
+    }
+    if (!faultCode.isEmpty()) {
+        return faultCode;
+    }
+    return QStringLiteral("SOAP Fault");
 }
 
 QString OnvifClient::deviceServiceUrl(const VideoConfig &config)
@@ -573,15 +664,23 @@ bool OnvifClient::sendPtzCommand(const VideoConfig &config,
 
     QString action;
     QString body;
-    if (command == QStringLiteral("stop")) {
+    int timeoutMs = kOnvifSoapTimeoutMs;
+    bool retryOnTimeout = true;
+    if (command == QStringLiteral("stop")
+        || command == QStringLiteral("stop_pantilt")
+        || command == QStringLiteral("stop_zoom")) {
+        const bool stopPanTilt = (command != QStringLiteral("stop_zoom"));
+        const bool stopZoom = (command != QStringLiteral("stop_pantilt"));
         action = QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/Stop");
         body = QStringLiteral(
                     "<tptz:Stop>"
                     "<tptz:ProfileToken>%1</tptz:ProfileToken>"
-                    "<tptz:PanTilt>true</tptz:PanTilt>"
-                    "<tptz:Zoom>true</tptz:Zoom>"
+                    "<tptz:PanTilt>%2</tptz:PanTilt>"
+                    "<tptz:Zoom>%3</tptz:Zoom>"
                     "</tptz:Stop>")
-                .arg(escapeXml(profileToken));
+                .arg(escapeXml(profileToken),
+                     stopPanTilt ? QStringLiteral("true") : QStringLiteral("false"),
+                     stopZoom ? QStringLiteral("true") : QStringLiteral("false"));
     } else if (command == QStringLiteral("home")) {
         action = QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/GotoHomePosition");
         body = QStringLiteral(
@@ -591,6 +690,9 @@ bool OnvifClient::sendPtzCommand(const VideoConfig &config,
                 .arg(escapeXml(profileToken));
     } else if (command == QStringLiteral("zoom_in") || command == QStringLiteral("zoom_out")) {
         const double zoom = (command == QStringLiteral("zoom_in")) ? 0.5 : -0.5;
+        // go2rtc 等桥接网关在首次变焦或局域网 MIIO 回退云端时同步耗时可达 5~7s，避免过早超时重发造成连跳。
+        timeoutMs = kOnvifZoomTimeoutMs;
+        retryOnTimeout = false;
         action = QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove");
         body = QStringLiteral(
                     "<tptz:ContinuousMove>"
@@ -618,6 +720,8 @@ bool OnvifClient::sendPtzCommand(const VideoConfig &config,
             return false;
         }
 
+        timeoutMs = kOnvifPanTiltTimeoutMs;
+        retryOnTimeout = false;
         action = QStringLiteral("http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove");
         body = QStringLiteral(
                     "<tptz:ContinuousMove>"
@@ -638,7 +742,9 @@ bool OnvifClient::sendPtzCommand(const VideoConfig &config,
                            buildSecurityHeader(config.username, config.password),
                            body,
                            responseBody,
-                           errorMessage);
+                           errorMessage,
+                           timeoutMs,
+                           retryOnTimeout);
 }
 
 bool OnvifClient::sendSoapRequest(const QUrl &url,
@@ -646,8 +752,44 @@ bool OnvifClient::sendSoapRequest(const QUrl &url,
                                   const QString &securityHeader,
                                   const QString &body,
                                   QByteArray &responseBody,
-                                  QString &errorMessage)
+                                  QString &errorMessage,
+                                  int timeoutMs,
+                                  bool retryOnTimeout)
 {
+    m_aborted = false;
+    const QByteArray envelope = buildSoapEnvelope(securityHeader, body);
+    constexpr int kMaxAttempts = 2;
+
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        bool shouldRetry = false;
+        if (sendSoapRequestOnce(url,
+                                action,
+                                envelope,
+                                responseBody,
+                                errorMessage,
+                                shouldRetry,
+                                timeoutMs)) {
+            return true;
+        }
+        const bool isTimeout = (errorMessage == QStringLiteral("ONVIF request timeout"));
+        if (!shouldRetry || (isTimeout && !retryOnTimeout) || m_aborted || attempt + 1 >= kMaxAttempts) {
+            return false;
+        }
+        qWarning() << "[OnvifClient::sendSoapRequest] Retrying transient failure on attempt"
+                   << (attempt + 2) << "for action:" << action << "error:" << errorMessage;
+    }
+    return false;
+}
+
+bool OnvifClient::sendSoapRequestOnce(const QUrl &url,
+                                      const QString &action,
+                                      const QByteArray &envelope,
+                                      QByteArray &responseBody,
+                                      QString &errorMessage,
+                                      bool &shouldRetry,
+                                      int timeoutMs)
+{
+    shouldRetry = false;
     if (!m_networkManager) {
         m_networkManager = new QNetworkAccessManager(this);
     }
@@ -655,8 +797,12 @@ bool OnvifClient::sendSoapRequest(const QUrl &url,
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader,
                       QStringLiteral("application/soap+xml; charset=utf-8; action=\"%1\"").arg(action));
+    // 部分 ONVIF 摄像头（如小米 1985 端口）不返回 Connection: close，复用空闲长连接易遇对端断连导致 POST 偶发失败。
+    request.setRawHeader(QByteArrayLiteral("Connection"), QByteArrayLiteral("close"));
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    QNetworkReply *reply = m_networkManager->post(request, buildSoapEnvelope(securityHeader, body));
+    QNetworkReply *reply = m_networkManager->post(request, envelope);
     m_currentReply = reply;
     QEventLoop loop;
     QTimer timeoutTimer;
@@ -668,36 +814,57 @@ bool OnvifClient::sendSoapRequest(const QUrl &url,
         reply->abort();
         loop.quit();
     });
-    timeoutTimer.start(3000);
+    timeoutTimer.start(timeoutMs);
     loop.exec();
     timeoutTimer.stop();
 
     if (m_currentReply == reply) {
         m_currentReply = nullptr;
     }
+    if (m_aborted) {
+        errorMessage = QStringLiteral("ONVIF request aborted");
+        reply->deleteLater();
+        return false;
+    }
     if (timedOut) {
         errorMessage = QStringLiteral("ONVIF request timeout");
+        shouldRetry = true;
         qWarning() << "[OnvifClient::sendSoapRequest] Timeout for URL:" << url.toString() << "action:" << action;
         reply->deleteLater();
         return false;
     }
-    if (reply->error() != QNetworkReply::NoError) {
-        errorMessage = reply->errorString();
+
+    const QNetworkReply::NetworkError netErr = reply->error();
+    const QByteArray payload = reply->readAll();
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (netErr != QNetworkReply::NoError) {
+        const QString fault = extractSoapFault(payload);
+        errorMessage = fault.isEmpty() ? reply->errorString() : fault;
+        shouldRetry = isTransientOnvifNetworkError(netErr);
         qWarning() << "[OnvifClient::sendSoapRequest] Network error:" << errorMessage
-                   << "code:" << reply->error()
-                   << "httpStatus:" << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
+                   << "code:" << netErr
+                   << "httpStatus:" << httpStatus
                    << "URL:" << url.toString();
         reply->deleteLater();
         return false;
     }
 
-    responseBody = reply->readAll();
+    const QString soapFault = extractSoapFault(payload);
+    if (!soapFault.isEmpty()) {
+        errorMessage = soapFault;
+        qWarning() << "[OnvifClient::sendSoapRequest] SOAP Fault:" << errorMessage << "URL:" << url.toString();
+        reply->deleteLater();
+        return false;
+    }
+
+    responseBody = payload;
     reply->deleteLater();
     return true;
 }
 
 void OnvifClient::abortCurrentReply()
 {
+    m_aborted = true;
     if (m_currentReply) {
         m_currentReply->abort();
     }

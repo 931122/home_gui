@@ -26,67 +26,286 @@ extern "C" {
 
 #ifdef HOME_GUI_HAS_MULTIMEDIA
 #include <QAudioDevice>
+#include <QAudioFormat>
 #include <QAudioSource>
 #include <QIODevice>
 #include <QMediaDevices>
+#elif defined(Q_OS_ANDROID)
+#include <aaudio/AAudio.h>
+#elif defined(Q_OS_IOS)
+#include "modules/video/talkbackaudio_ios.h"
 #endif
+
+class TalkbackMicHub
+{
+public:
+    static TalkbackMicHub &instance()
+    {
+        static TalkbackMicHub s_hub;
+        return s_hub;
+    }
+
+    bool subscribe(CameraTalkbackClient *client, int preferredRate, QString *errorOut)
+    {
+        if (!client) {
+            return false;
+        }
+
+        {
+            QMutexLocker locker(&m_mutex);
+            if (!m_clients.contains(client)) {
+                m_clients.append(client);
+            }
+            if (m_hardwareRunning) {
+                return true;
+            }
+        }
+
+        QString startErr;
+        if (!startHardware(preferredRate, &startErr)) {
+            QMutexLocker locker(&m_mutex);
+            m_clients.removeAll(client);
+            if (errorOut) {
+                *errorOut = startErr;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    void unsubscribe(CameraTalkbackClient *client)
+    {
+        bool shouldStop = false;
+        {
+            QMutexLocker locker(&m_mutex);
+            m_clients.removeAll(client);
+            shouldStop = m_clients.isEmpty() && m_hardwareRunning;
+        }
+        if (shouldStop) {
+            stopHardware();
+        }
+    }
+
+private:
+    TalkbackMicHub() = default;
+    ~TalkbackMicHub() { stopHardware(); }
+
+    void deliverPcm(const int16_t *samples, int frameCount, int sampleRate, int channels)
+    {
+        QMutexLocker locker(&m_mutex);
+        for (CameraTalkbackClient *client : std::as_const(m_clients)) {
+            if (client && client->isActive()) {
+                client->enqueuePcm16(samples, frameCount, sampleRate, channels);
+            }
+        }
+    }
+
+    bool startHardware(int preferredRate, QString *errorOut)
+    {
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+        const QAudioDevice defaultDevice = QMediaDevices::defaultAudioInput();
+        if (defaultDevice.isNull()) {
+            if (errorOut) {
+                *errorOut = QObject::tr("未检测到麦克风设备");
+            }
+            return false;
+        }
+
+        QAudioFormat fmt;
+        fmt.setSampleRate(preferredRate >= 16000 ? preferredRate : 48000);
+        fmt.setChannelCount(1);
+        fmt.setSampleFormat(QAudioFormat::Int16);
+
+        if (!defaultDevice.isFormatSupported(fmt)) {
+            fmt.setSampleRate(16000);
+            fmt.setChannelCount(1);
+            fmt.setSampleFormat(QAudioFormat::Int16);
+        }
+        if (!defaultDevice.isFormatSupported(fmt)) {
+            fmt = defaultDevice.preferredFormat();
+            fmt.setSampleFormat(QAudioFormat::Int16);
+        }
+        if (!defaultDevice.isFormatSupported(fmt)) {
+            fmt.setSampleRate(48000);
+            fmt.setChannelCount(2);
+            fmt.setSampleFormat(QAudioFormat::Int16);
+        }
+        if (!defaultDevice.isFormatSupported(fmt)) {
+            fmt = defaultDevice.preferredFormat();
+        }
+
+        m_micFormat = fmt;
+        m_audioSource = new QAudioSource(defaultDevice, m_micFormat);
+        m_audioSource->setVolume(1.0);
+        const int bytesPerSample = m_micFormat.bytesPerSample() > 0 ? m_micFormat.bytesPerSample() : 2;
+        const int bytesPerSec = m_micFormat.sampleRate() * qMax(1, m_micFormat.channelCount()) * bytesPerSample;
+        m_audioSource->setBufferSize(qMax(2048, (bytesPerSec * 80) / 1000));
+        m_audioIo = m_audioSource->start();
+        if (!m_audioIo) {
+            delete m_audioSource;
+            m_audioSource = nullptr;
+            if (errorOut) {
+                *errorOut = QObject::tr("麦克风启动失败，请检查麦克风权限");
+            }
+            return false;
+        }
+
+        QObject::connect(m_audioIo, &QIODevice::readyRead, m_audioIo, [this]() {
+            onMultimediaReadyRead();
+        });
+        m_hardwareRunning = true;
+        qInfo() << "[CameraTalkback] Shared microphone started: rate=" << m_micFormat.sampleRate()
+                << "ch=" << m_micFormat.channelCount();
+        return true;
+#elif defined(Q_OS_ANDROID)
+        AAudioStreamBuilder *builder = nullptr;
+        if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
+            if (errorOut) {
+                *errorOut = QObject::tr("初始化 Android 麦克风失败");
+            }
+            return false;
+        }
+        m_androidMicRate = (preferredRate >= 16000) ? preferredRate : 16000;
+        AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
+        AAudioStreamBuilder_setSampleRate(builder, m_androidMicRate);
+        AAudioStreamBuilder_setChannelCount(builder, 1);
+        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+        AAudioStreamBuilder_setDataCallback(builder, &TalkbackMicHub::androidMicCallback, this);
+        const aaudio_result_t openRes = AAudioStreamBuilder_openStream(builder, &m_aaudioStream);
+        AAudioStreamBuilder_delete(builder);
+        if (openRes != AAUDIO_OK || !m_aaudioStream) {
+            m_aaudioStream = nullptr;
+            if (errorOut) {
+                *errorOut = QObject::tr("打开 Android 麦克风失败");
+            }
+            return false;
+        }
+        m_androidMicRate = AAudioStream_getSampleRate(m_aaudioStream);
+        if (AAudioStream_requestStart(m_aaudioStream) != AAUDIO_OK) {
+            AAudioStream_close(m_aaudioStream);
+            m_aaudioStream = nullptr;
+            if (errorOut) {
+                *errorOut = QObject::tr("启动 Android 麦克风失败");
+            }
+            return false;
+        }
+        m_hardwareRunning = true;
+        return true;
+#elif defined(Q_OS_IOS)
+        m_iosCapture = std::make_unique<TalkbackAudioIosCapture>();
+        const bool ok = m_iosCapture->start(preferredRate,
+                                            [this](const int16_t *samples, int frameCount, int sampleRate, int channels) {
+            deliverPcm(samples, frameCount, sampleRate, channels);
+        }, errorOut);
+        if (!ok) {
+            m_iosCapture.reset();
+            return false;
+        }
+        m_hardwareRunning = true;
+        return true;
+#else
+        Q_UNUSED(preferredRate);
+        if (errorOut) {
+            *errorOut = QObject::tr("当前平台未启用音频采集支持");
+        }
+        return false;
+#endif
+    }
+
+    void stopHardware()
+    {
+        m_hardwareRunning = false;
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+        if (m_audioIo) {
+            m_audioIo->disconnect();
+            m_audioIo = nullptr;
+        }
+        if (m_audioSource) {
+            m_audioSource->stop();
+            m_audioSource->deleteLater();
+            m_audioSource = nullptr;
+        }
+#elif defined(Q_OS_ANDROID)
+        if (m_aaudioStream) {
+            AAudioStream_requestStop(m_aaudioStream);
+            AAudioStream_close(m_aaudioStream);
+            m_aaudioStream = nullptr;
+        }
+#elif defined(Q_OS_IOS)
+        if (m_iosCapture) {
+            m_iosCapture->stop();
+            m_iosCapture.reset();
+        }
+#endif
+    }
+
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+    void onMultimediaReadyRead()
+    {
+        if (!m_audioIo || !m_hardwareRunning) {
+            return;
+        }
+        const QByteArray raw = m_audioIo->readAll();
+        const int srcCh = qMax(1, m_micFormat.channelCount());
+        if (m_micFormat.sampleFormat() == QAudioFormat::Float) {
+            const int sampleCount = raw.size() / static_cast<int>(sizeof(float));
+            const int frameCount = sampleCount / srcCh;
+            if (frameCount <= 0) {
+                return;
+            }
+            const auto *fSrc = reinterpret_cast<const float *>(raw.constData());
+            QByteArray pcm16(frameCount * srcCh * static_cast<int>(sizeof(int16_t)), Qt::Uninitialized);
+            auto *iDst = reinterpret_cast<int16_t *>(pcm16.data());
+            for (int i = 0; i < frameCount * srcCh; ++i) {
+                const float clamped = std::clamp(fSrc[i], -1.0f, 1.0f);
+                iDst[i] = static_cast<int16_t>(std::lrintf(clamped * 32767.0f));
+            }
+            deliverPcm(iDst, frameCount, m_micFormat.sampleRate(), srcCh);
+            return;
+        }
+        const int frameCount = raw.size() / (srcCh * static_cast<int>(sizeof(int16_t)));
+        if (frameCount <= 0) {
+            return;
+        }
+        deliverPcm(reinterpret_cast<const int16_t *>(raw.constData()),
+                   frameCount,
+                   m_micFormat.sampleRate(),
+                   srcCh);
+    }
+#elif defined(Q_OS_ANDROID)
+    static aaudio_data_callback_result_t androidMicCallback(AAudioStream *,
+                                                            void *userData,
+                                                            void *audioData,
+                                                            int32_t numFrames)
+    {
+        auto *self = static_cast<TalkbackMicHub *>(userData);
+        if (self && self->m_hardwareRunning && audioData && numFrames > 0) {
+            self->deliverPcm(static_cast<const int16_t *>(audioData), numFrames, self->m_androidMicRate, 1);
+        }
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+#endif
+
+    QMutex m_mutex;
+    QList<CameraTalkbackClient *> m_clients;
+    bool m_hardwareRunning = false;
+#ifdef HOME_GUI_HAS_MULTIMEDIA
+    QAudioSource *m_audioSource = nullptr;
+    QIODevice *m_audioIo = nullptr;
+    QAudioFormat m_micFormat;
+#elif defined(Q_OS_ANDROID)
+    AAudioStream *m_aaudioStream = nullptr;
+    int m_androidMicRate = 16000;
+#elif defined(Q_OS_IOS)
+    std::unique_ptr<TalkbackAudioIosCapture> m_iosCapture;
+#endif
+};
 
 namespace {
 
-// ITU-T G.711 A-law 编码（PCMA, PT=8）
-uint8_t linearToAlaw(int16_t pcm)
-{
-    int sample = pcm;
-    int mask = 0xD5;
-    if (sample < 0) {
-        sample = -sample - 1;
-        mask = 0x55;
-    }
-    if (sample > 32767) {
-        sample = 32767;
-    }
-
-    int seg = 0;
-    static constexpr int kSegEnd[8] = {0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF};
-    const int shifted = sample >> 4;
-    while (seg < 8 && shifted > kSegEnd[seg]) {
-        ++seg;
-    }
-    if (seg >= 8) {
-        return static_cast<uint8_t>(0x7F ^ mask);
-    }
-
-    int aval = seg << 4;
-    if (seg < 2) {
-        aval |= (sample >> 4) & 0x0F;
-    } else {
-        aval |= (sample >> (seg + 3)) & 0x0F;
-    }
-    return static_cast<uint8_t>(aval ^ mask);
-}
-
-// ITU-T G.711 u-law 编码（PCMU, PT=0）
-uint8_t linearToUlaw(int16_t pcm)
-{
-    static constexpr int kBias = 0x84;
-    static constexpr int kClip = 32635;
-    int sample = pcm;
-    int sign = 0;
-    if (sample < 0) {
-        sample = -sample;
-        sign = 0x80;
-    }
-    if (sample > kClip) {
-        sample = kClip;
-    }
-    sample += kBias;
-
-    int exponent = 7;
-    for (int expMask = 0x4000; (sample & expMask) == 0 && exponent > 0; --exponent, expMask >>= 1) {
-    }
-    const int mantissa = (sample >> (exponent + 3)) & 0x0F;
-    return static_cast<uint8_t>(~(sign | (exponent << 4) | mantissa));
-}
+constexpr double kPi = 3.14159265358979323846;
 
 QByteArray encodeRtpPayload(const int16_t *samples, int sampleCount, const QString &codecName)
 {
@@ -94,7 +313,7 @@ QByteArray encodeRtpPayload(const int16_t *samples, int sampleCount, const QStri
     if (upper == QStringLiteral("PCMU")) {
         QByteArray out(sampleCount, Qt::Uninitialized);
         for (int i = 0; i < sampleCount; ++i) {
-            out[i] = static_cast<char>(linearToUlaw(samples[i]));
+            out[i] = static_cast<char>(CameraTalkbackClient::encodeUlawSample(samples[i]));
         }
         return out;
     }
@@ -110,7 +329,7 @@ QByteArray encodeRtpPayload(const int16_t *samples, int sampleCount, const QStri
     // 默认 PCMA (G.711 A-law)
     QByteArray out(sampleCount, Qt::Uninitialized);
     for (int i = 0; i < sampleCount; ++i) {
-        out[i] = static_cast<char>(linearToAlaw(samples[i]));
+        out[i] = static_cast<char>(CameraTalkbackClient::encodeAlawSample(samples[i]));
     }
     return out;
 }
@@ -331,21 +550,7 @@ QString buildAuthHeader(const QString &wwwAuth,
                         const QString &user,
                         const QString &pass)
 {
-    if (wwwAuth.contains(QStringLiteral("Digest"), Qt::CaseInsensitive)) {
-        const QRegularExpression realmRe(QStringLiteral("realm=\"([^\"]+)\""));
-        const QRegularExpression nonceRe(QStringLiteral("nonce=\"([^\"]+)\""));
-        const QString realm = realmRe.match(wwwAuth).captured(1);
-        const QString nonce = nonceRe.match(wwwAuth).captured(1);
-        if (!realm.isEmpty() && !nonce.isEmpty()) {
-            const QString ha1 = md5Hex(QStringLiteral("%1:%2:%3").arg(user, realm, pass));
-            const QString ha2 = md5Hex(QStringLiteral("%1:%2").arg(method, uri));
-            const QString resp = md5Hex(QStringLiteral("%1:%2:%3").arg(ha1, nonce, ha2));
-            return QStringLiteral("Authorization: Digest username=\"%1\", realm=\"%2\", nonce=\"%3\", uri=\"%4\", response=\"%5\"\r\n")
-                    .arg(user, realm, nonce, uri, resp);
-        }
-    }
-    const QByteArray creds = QStringLiteral("%1:%2").arg(user, pass).toUtf8().toBase64();
-    return QStringLiteral("Authorization: Basic %1\r\n").arg(QString::fromLatin1(creds));
+    return CameraTalkbackClient::buildAuthHeader(wwwAuth, method, uri, user, pass);
 }
 
 struct RtspResponse
@@ -487,128 +692,7 @@ bool sendRtspWithAuth(QTcpSocket &socket,
 
 TalkbackCapability parseBackchannelSdp(const QString &sdpText, const QString &baseUri)
 {
-    TalkbackCapability cap;
-    QString contentBase = baseUri;
-
-    const QStringList lines = sdpText.split(QRegularExpression(QStringLiteral("\r?\n")));
-    bool inAudio = false;
-    bool isSendTrack = false;
-    int defaultPt = -1;
-    QString control;
-    QHash<int, QString> rtpmap;
-
-    auto flushTrack = [&]() {
-        if (!inAudio || !isSendTrack || control.isEmpty()) {
-            return;
-        }
-        // 优先选择 PCMU(0) / PCMA(8) / L16
-        int chosenPt = -1;
-        QString chosenCodec;
-        int chosenRate = 8000;
-        int chosenChannels = 1;
-
-        auto tryFormat = [&](int pt, const QString &mapVal) -> bool {
-            const QStringList parts = mapVal.split(QLatin1Char('/'));
-            const QString cname = parts.value(0).trimmed().toUpper();
-            const bool isG711OrL16 = (cname == QStringLiteral("PCMU")
-                                      || cname == QStringLiteral("PCMA")
-                                      || cname == QStringLiteral("L16"));
-            const bool isOpus = (cname == QStringLiteral("OPUS") && isOpusEncoderAvailable());
-            if (!isG711OrL16 && !isOpus) {
-                return false;
-            }
-            chosenPt = pt;
-            chosenCodec = cname;
-            const int defaultRate = isOpus ? 48000 : 8000;
-            const int defaultCh = isOpus ? 2 : 1;
-            chosenRate = parts.value(1).toInt() > 0 ? parts.value(1).toInt() : defaultRate;
-            chosenChannels = parts.value(2).toInt() > 0 ? parts.value(2).toInt() : defaultCh;
-            return true;
-        };
-
-        if (defaultPt >= 0 && rtpmap.contains(defaultPt)) {
-            tryFormat(defaultPt, rtpmap.value(defaultPt));
-        }
-        if (chosenPt < 0) {
-            for (auto it = rtpmap.constBegin(); it != rtpmap.constEnd(); ++it) {
-                if (tryFormat(it.key(), it.value())) {
-                    break;
-                }
-            }
-        }
-        if (chosenPt < 0 && (defaultPt == 0 || defaultPt == 8)) {
-            chosenPt = defaultPt;
-            chosenCodec = (defaultPt == 0) ? QStringLiteral("PCMU") : QStringLiteral("PCMA");
-            chosenRate = 8000;
-            chosenChannels = 1;
-        }
-        if (chosenPt < 0) {
-            return;
-        }
-
-        QString fullControl = control;
-        if (!control.startsWith(QStringLiteral("rtsp://"), Qt::CaseInsensitive)) {
-            QString base = contentBase;
-            if (!base.endsWith(QLatin1Char('/'))) {
-                base += QLatin1Char('/');
-            }
-            if (control.startsWith(QLatin1Char('/'))) {
-                control.remove(0, 1);
-            }
-            fullControl = base + control;
-        }
-
-        cap.protocol = TalkbackProtocol::RtspBackchannel;
-        cap.controlUrl = fullControl;
-        cap.codecName = chosenCodec;
-        cap.payloadType = chosenPt;
-        cap.sampleRate = chosenRate;
-        cap.channels = chosenChannels;
-    };
-
-    for (const QString &rawLine : lines) {
-        const QString line = rawLine.trimmed();
-        if (line.startsWith(QStringLiteral("m="))) {
-            flushTrack();
-            if (cap.isSupported()) {
-                return cap;
-            }
-            inAudio = line.startsWith(QStringLiteral("m=audio "));
-            isSendTrack = false;
-            control.clear();
-            rtpmap.clear();
-            defaultPt = -1;
-            if (inAudio) {
-                const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-                if (tokens.size() >= 4) {
-                    defaultPt = tokens.at(3).toInt();
-                }
-            }
-        } else if (!inAudio) {
-            if (line.startsWith(QStringLiteral("a=control:")) && line != QStringLiteral("a=control:*")) {
-                const QString c = line.mid(10).trimmed();
-                if (c.startsWith(QStringLiteral("rtsp://"), Qt::CaseInsensitive)) {
-                    contentBase = c;
-                }
-            }
-        } else {
-            if (line == QStringLiteral("a=sendonly") || line == QStringLiteral("a=sendrecv")) {
-                isSendTrack = true;
-            } else if (line.startsWith(QStringLiteral("a=control:"))) {
-                control = line.mid(10).trimmed();
-            } else if (line.startsWith(QStringLiteral("a=rtpmap:"))) {
-                const QString rest = line.mid(9).trimmed();
-                const int sp = rest.indexOf(QLatin1Char(' '));
-                if (sp > 0) {
-                    const int pt = rest.left(sp).toInt();
-                    const QString mapVal = rest.mid(sp + 1).trimmed();
-                    rtpmap.insert(pt, mapVal);
-                }
-            }
-        }
-    }
-    flushTrack();
-    return cap;
+    return CameraTalkbackClient::parseBackchannelSdp(sdpText, baseUri);
 }
 
 } // namespace
@@ -986,11 +1070,237 @@ CameraTalkbackClient::~CameraTalkbackClient()
 
 bool CameraTalkbackClient::isAudioCaptureSupported()
 {
-#if defined(HOME_GUI_HAS_MULTIMEDIA) || defined(Q_OS_ANDROID)
+#if defined(HOME_GUI_HAS_MULTIMEDIA) || defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     return true;
 #else
     return false;
 #endif
+}
+
+quint8 CameraTalkbackClient::encodeAlawSample(int16_t pcm)
+{
+    // ITU-T G.711 A-law operates on 13-bit signed linear PCM (pcm >> 3)
+    int sample = (pcm >= 0) ? (static_cast<int>(pcm) >> 3) : ((-static_cast<int>(pcm) - 1) >> 3);
+    const int mask = (pcm >= 0) ? 0xD5 : 0x55;
+    if (sample > 0xFFF) {
+        sample = 0xFFF;
+    }
+
+    int seg = 0;
+    static constexpr int kSegEnd[8] = {0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF};
+    while (seg < 8 && sample > kSegEnd[seg]) {
+        ++seg;
+    }
+    if (seg >= 8) {
+        return static_cast<quint8>(0x7F ^ mask);
+    }
+
+    int aval = seg << 4;
+    if (seg < 2) {
+        aval |= (sample >> 1) & 0x0F;
+    } else {
+        aval |= (sample >> seg) & 0x0F;
+    }
+    return static_cast<quint8>(aval ^ mask);
+}
+
+quint8 CameraTalkbackClient::encodeUlawSample(int16_t pcm)
+{
+    static constexpr int kBias = 0x84;
+    static constexpr int kClip = 32635;
+    int sample = pcm;
+    int sign = 0;
+    if (sample < 0) {
+        sample = -sample;
+        sign = 0x80;
+    }
+    if (sample > kClip) {
+        sample = kClip;
+    }
+    sample += kBias;
+
+    int exponent = 7;
+    for (int expMask = 0x4000; (sample & expMask) == 0 && exponent > 0; --exponent, expMask >>= 1) {
+    }
+    const int mantissa = (sample >> (exponent + 3)) & 0x0F;
+    return static_cast<quint8>(~(sign | (exponent << 4) | mantissa));
+}
+
+int16_t CameraTalkbackClient::decodeAlawSample(quint8 alaw)
+{
+    uint8_t val = alaw ^ 0x55U;
+    int t = (val & 0x0FU) << 4;
+    const int seg = (val & 0x70U) >> 4;
+    switch (seg) {
+    case 0:
+        t += 8;
+        break;
+    case 1:
+        t += 0x108;
+        break;
+    default:
+        t += 0x108;
+        t <<= (seg - 1);
+        break;
+    }
+    return static_cast<int16_t>((val & 0x80U) ? t : -t);
+}
+
+int16_t CameraTalkbackClient::decodeUlawSample(quint8 ulaw)
+{
+    const uint8_t val = ~ulaw;
+    int t = ((val & 0x0FU) << 3) + 0x84;
+    t <<= (val & 0x70U) >> 4;
+    return static_cast<int16_t>((val & 0x80U) ? (0x84 - t) : (t - 0x84));
+}
+
+QString CameraTalkbackClient::buildAuthHeader(const QString &wwwAuth,
+                                              const QString &method,
+                                              const QString &uri,
+                                              const QString &user,
+                                              const QString &pass)
+{
+    if (wwwAuth.contains(QStringLiteral("Digest"), Qt::CaseInsensitive)) {
+        const QRegularExpression realmRe(QStringLiteral("realm=\"([^\"]+)\""));
+        const QRegularExpression nonceRe(QStringLiteral("nonce=\"([^\"]+)\""));
+        const QString realm = realmRe.match(wwwAuth).captured(1);
+        const QString nonce = nonceRe.match(wwwAuth).captured(1);
+        if (!realm.isEmpty() && !nonce.isEmpty()) {
+            const QString ha1 = md5Hex(QStringLiteral("%1:%2:%3").arg(user, realm, pass));
+            const QString ha2 = md5Hex(QStringLiteral("%1:%2").arg(method, uri));
+            const QString resp = md5Hex(QStringLiteral("%1:%2:%3").arg(ha1, nonce, ha2));
+            return QStringLiteral("Authorization: Digest username=\"%1\", realm=\"%2\", nonce=\"%3\", uri=\"%4\", response=\"%5\"\r\n")
+                    .arg(user, realm, nonce, uri, resp);
+        }
+    }
+    const QByteArray creds = QStringLiteral("%1:%2").arg(user, pass).toUtf8().toBase64();
+    return QStringLiteral("Authorization: Basic %1\r\n").arg(QString::fromLatin1(creds));
+}
+
+TalkbackCapability CameraTalkbackClient::parseBackchannelSdp(const QString &sdpText, const QString &baseUri)
+{
+    TalkbackCapability cap;
+    QString contentBase = baseUri;
+
+    const QStringList lines = sdpText.split(QRegularExpression(QStringLiteral("\r?\n")));
+    bool inAudio = false;
+    bool isSendTrack = false;
+    int defaultPt = -1;
+    QString control;
+    QHash<int, QString> rtpmap;
+
+    auto flushTrack = [&]() {
+        if (!inAudio || !isSendTrack || control.isEmpty()) {
+            return;
+        }
+        // 优先选择 PCMU(0) / PCMA(8) / L16
+        int chosenPt = -1;
+        QString chosenCodec;
+        int chosenRate = 8000;
+        int chosenChannels = 1;
+
+        auto tryFormat = [&](int pt, const QString &mapVal) -> bool {
+            const QStringList parts = mapVal.split(QLatin1Char('/'));
+            const QString cname = parts.value(0).trimmed().toUpper();
+            const bool isG711OrL16 = (cname == QStringLiteral("PCMU")
+                                      || cname == QStringLiteral("PCMA")
+                                      || cname == QStringLiteral("L16"));
+            const bool isOpus = (cname == QStringLiteral("OPUS") && isOpusEncoderAvailable());
+            if (!isG711OrL16 && !isOpus) {
+                return false;
+            }
+            chosenPt = pt;
+            chosenCodec = cname;
+            const int defaultRate = isOpus ? 48000 : 8000;
+            const int defaultCh = isOpus ? 2 : 1;
+            chosenRate = parts.value(1).toInt() > 0 ? parts.value(1).toInt() : defaultRate;
+            chosenChannels = parts.value(2).toInt() > 0 ? parts.value(2).toInt() : defaultCh;
+            return true;
+        };
+
+        if (defaultPt >= 0 && rtpmap.contains(defaultPt)) {
+            tryFormat(defaultPt, rtpmap.value(defaultPt));
+        }
+        if (chosenPt < 0) {
+            for (auto it = rtpmap.constBegin(); it != rtpmap.constEnd(); ++it) {
+                if (tryFormat(it.key(), it.value())) {
+                    break;
+                }
+            }
+        }
+        if (chosenPt < 0 && (defaultPt == 0 || defaultPt == 8)) {
+            chosenPt = defaultPt;
+            chosenCodec = (defaultPt == 0) ? QStringLiteral("PCMU") : QStringLiteral("PCMA");
+            chosenRate = 8000;
+            chosenChannels = 1;
+        }
+        if (chosenPt < 0) {
+            return;
+        }
+
+        QString fullControl = control;
+        if (!control.startsWith(QStringLiteral("rtsp://"), Qt::CaseInsensitive)) {
+            QString base = contentBase;
+            if (!base.endsWith(QLatin1Char('/'))) {
+                base += QLatin1Char('/');
+            }
+            if (control.startsWith(QLatin1Char('/'))) {
+                control.remove(0, 1);
+            }
+            fullControl = base + control;
+        }
+
+        cap.protocol = TalkbackProtocol::RtspBackchannel;
+        cap.controlUrl = fullControl;
+        cap.codecName = chosenCodec;
+        cap.payloadType = chosenPt;
+        cap.sampleRate = chosenRate;
+        cap.channels = chosenChannels;
+    };
+
+    for (const QString &rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.startsWith(QStringLiteral("m="))) {
+            flushTrack();
+            if (cap.isSupported()) {
+                return cap;
+            }
+            inAudio = line.startsWith(QStringLiteral("m=audio "));
+            isSendTrack = false;
+            control.clear();
+            rtpmap.clear();
+            defaultPt = -1;
+            if (inAudio) {
+                const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (tokens.size() >= 4) {
+                    defaultPt = tokens.at(3).toInt();
+                }
+            }
+        } else if (!inAudio) {
+            if (line.startsWith(QStringLiteral("a=control:")) && line != QStringLiteral("a=control:*")) {
+                const QString c = line.mid(10).trimmed();
+                if (c.startsWith(QStringLiteral("rtsp://"), Qt::CaseInsensitive)) {
+                    contentBase = c;
+                }
+            }
+        } else {
+            if (line == QStringLiteral("a=sendonly") || line == QStringLiteral("a=sendrecv")) {
+                isSendTrack = true;
+            } else if (line.startsWith(QStringLiteral("a=control:"))) {
+                control = line.mid(10).trimmed();
+            } else if (line.startsWith(QStringLiteral("a=rtpmap:"))) {
+                const QString rest = line.mid(9).trimmed();
+                const int sp = rest.indexOf(QLatin1Char(' '));
+                if (sp > 0) {
+                    const int pt = rest.left(sp).toInt();
+                    const QString mapVal = rest.mid(sp + 1).trimmed();
+                    rtpmap.insert(pt, mapVal);
+                }
+            }
+        }
+    }
+    flushTrack();
+    return cap;
 }
 
 TalkbackCapability CameraTalkbackClient::probe(const QUrl &rtspUrl, int timeoutMs)
@@ -1165,16 +1475,25 @@ bool CameraTalkbackClient::start(const TalkbackCapability &capability)
     m_targetRate = capability.sampleRate > 0 ? capability.sampleRate : 8000;
     m_targetChannels = capability.channels > 0 ? capability.channels : 1;
     m_agcGain = 2.0;
-    m_sharedQueue = std::make_shared<TalkbackSharedQueue>();
-
-    if (!startMicCapture(m_targetRate, m_targetChannels)) {
-        m_sharedQueue.reset();
-        return false;
+    m_gateEnv = 0.25;
+    m_hpPrevX[0] = m_hpPrevX[1] = 0.0;
+    m_hpPrevY[0] = m_hpPrevY[1] = 0.0;
+    m_speakingHangoverMs = 0;
+    if (m_localSpeaking.exchange(false, std::memory_order_acq_rel)) {
+        emit localSpeakingChanged(false);
     }
+    m_sharedQueue = std::make_shared<TalkbackSharedQueue>();
 
     m_active = true;
     emit activeChanged(true);
     emit statusChanged(tr("正在连接对讲..."));
+
+    if (!startMicCapture(m_targetRate, m_targetChannels)) {
+        m_active = false;
+        emit activeChanged(false);
+        m_sharedQueue.reset();
+        return false;
+    }
 
     m_senderThread = new TalkbackSenderThread(m_capability, m_sharedQueue, this);
     connect(m_senderThread, &TalkbackSenderThread::connected,
@@ -1211,6 +1530,10 @@ void CameraTalkbackClient::stop()
         m_sharedQueue.reset();
     }
 
+    if (m_localSpeaking.exchange(false, std::memory_order_acq_rel)) {
+        emit localSpeakingChanged(false);
+    }
+
     if (m_active) {
         m_active = false;
         emit activeChanged(false);
@@ -1221,164 +1544,22 @@ void CameraTalkbackClient::stop()
 bool CameraTalkbackClient::startMicCapture(int targetRate, int targetChannels)
 {
     Q_UNUSED(targetChannels);
-#ifdef HOME_GUI_HAS_MULTIMEDIA
-    const QAudioDevice defaultDevice = QMediaDevices::defaultAudioInput();
-    if (defaultDevice.isNull()) {
-        emit errorOccurred(tr("未检测到麦克风设备"));
+    QString err;
+    if (!TalkbackMicHub::instance().subscribe(this, targetRate, &err)) {
+        emit errorOccurred(err.isEmpty() ? tr("当前平台未启用音频采集支持") : err);
         return false;
     }
-
-    QAudioFormat fmt;
-    fmt.setSampleRate(targetRate);
-    fmt.setChannelCount(1);
-    fmt.setSampleFormat(QAudioFormat::Int16);
-
-    if (!defaultDevice.isFormatSupported(fmt)) {
-        fmt.setSampleRate(16000);
-        fmt.setChannelCount(1);
-        fmt.setSampleFormat(QAudioFormat::Int16);
-    }
-    if (!defaultDevice.isFormatSupported(fmt)) {
-        fmt = defaultDevice.preferredFormat();
-        fmt.setSampleFormat(QAudioFormat::Int16);
-    }
-    if (!defaultDevice.isFormatSupported(fmt)) {
-        fmt.setSampleRate(48000);
-        fmt.setChannelCount(1);
-        fmt.setSampleFormat(QAudioFormat::Int16);
-    }
-    if (!defaultDevice.isFormatSupported(fmt)) {
-        fmt.setSampleRate(48000);
-        fmt.setChannelCount(2);
-        fmt.setSampleFormat(QAudioFormat::Int16);
-    }
-    if (!defaultDevice.isFormatSupported(fmt)) {
-        fmt = defaultDevice.preferredFormat();
-    }
-
-    m_micFormat = fmt;
-    m_audioSource = new QAudioSource(defaultDevice, m_micFormat, this);
-    m_audioSource->setVolume(1.0);
-    const int bytesPerSample = m_micFormat.bytesPerSample() > 0 ? m_micFormat.bytesPerSample() : 2;
-    const int bytesPerSec = m_micFormat.sampleRate() * qMax(1, m_micFormat.channelCount()) * bytesPerSample;
-    m_audioSource->setBufferSize(qMax(2048, (bytesPerSec * 80) / 1000));
-    m_audioIo = m_audioSource->start();
-    if (!m_audioIo) {
-        delete m_audioSource;
-        m_audioSource = nullptr;
-        emit errorOccurred(tr("麦克风启动失败，请检查麦克风权限"));
-        return false;
-    }
-
-    connect(m_audioIo, &QIODevice::readyRead, this, &CameraTalkbackClient::handleMicDataReady);
-    qInfo() << "[CameraTalkback] Microphone started: rate=" << m_micFormat.sampleRate()
-            << "ch=" << m_micFormat.channelCount() << "-> target=" << targetRate << "Hz";
+    m_micSubscribed = true;
     return true;
-#elif defined(Q_OS_ANDROID)
-    AAudioStreamBuilder *builder = nullptr;
-    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
-        emit errorOccurred(tr("初始化 Android 麦克风失败"));
-        return false;
-    }
-    m_androidMicRate = 16000;
-    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
-    AAudioStreamBuilder_setSampleRate(builder, m_androidMicRate);
-    AAudioStreamBuilder_setChannelCount(builder, 1);
-    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
-    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
-    AAudioStreamBuilder_setDataCallback(builder, &CameraTalkbackClient::androidMicCallback, this);
-    const aaudio_result_t openRes = AAudioStreamBuilder_openStream(builder, &m_aaudioStream);
-    AAudioStreamBuilder_delete(builder);
-    if (openRes != AAUDIO_OK || !m_aaudioStream) {
-        m_aaudioStream = nullptr;
-        emit errorOccurred(tr("打开 Android 麦克风失败"));
-        return false;
-    }
-    m_androidMicRate = AAudioStream_getSampleRate(m_aaudioStream);
-    if (AAudioStream_requestStart(m_aaudioStream) != AAUDIO_OK) {
-        AAudioStream_close(m_aaudioStream);
-        m_aaudioStream = nullptr;
-        emit errorOccurred(tr("启动 Android 麦克风失败"));
-        return false;
-    }
-    return true;
-#else
-    Q_UNUSED(targetRate);
-    emit errorOccurred(tr("当前平台未启用音频采集支持"));
-    return false;
-#endif
 }
 
 void CameraTalkbackClient::stopMicCapture()
 {
-#ifdef HOME_GUI_HAS_MULTIMEDIA
-    if (m_audioIo) {
-        m_audioIo->disconnect(this);
-        m_audioIo = nullptr;
+    if (m_micSubscribed) {
+        m_micSubscribed = false;
+        TalkbackMicHub::instance().unsubscribe(this);
     }
-    if (m_audioSource) {
-        m_audioSource->stop();
-        m_audioSource->deleteLater();
-        m_audioSource = nullptr;
-    }
-#elif defined(Q_OS_ANDROID)
-    if (m_aaudioStream) {
-        AAudioStream_requestStop(m_aaudioStream);
-        AAudioStream_close(m_aaudioStream);
-        m_aaudioStream = nullptr;
-    }
-#endif
 }
-
-void CameraTalkbackClient::handleMicDataReady()
-{
-#ifdef HOME_GUI_HAS_MULTIMEDIA
-    if (!m_audioIo || !m_active) {
-        return;
-    }
-    const QByteArray raw = m_audioIo->readAll();
-    const int srcCh = qMax(1, m_micFormat.channelCount());
-    if (m_micFormat.sampleFormat() == QAudioFormat::Float) {
-        const int sampleCount = raw.size() / static_cast<int>(sizeof(float));
-        const int frameCount = sampleCount / srcCh;
-        if (frameCount <= 0) {
-            return;
-        }
-        const auto *fSrc = reinterpret_cast<const float *>(raw.constData());
-        QByteArray pcm16(frameCount * srcCh * static_cast<int>(sizeof(int16_t)), Qt::Uninitialized);
-        auto *iDst = reinterpret_cast<int16_t *>(pcm16.data());
-        for (int i = 0; i < frameCount * srcCh; ++i) {
-            const float clamped = std::clamp(fSrc[i], -1.0f, 1.0f);
-            iDst[i] = static_cast<int16_t>(std::lrintf(clamped * 32767.0f));
-        }
-        enqueuePcm16(iDst, frameCount, m_micFormat.sampleRate(), srcCh);
-        return;
-    }
-    const int frameCount = raw.size() / (srcCh * static_cast<int>(sizeof(int16_t)));
-    if (frameCount <= 0) {
-        return;
-    }
-    enqueuePcm16(reinterpret_cast<const int16_t *>(raw.constData()),
-                 frameCount,
-                 m_micFormat.sampleRate(),
-                 srcCh);
-#endif
-}
-
-#if !defined(HOME_GUI_HAS_MULTIMEDIA) && defined(Q_OS_ANDROID)
-aaudio_data_callback_result_t CameraTalkbackClient::androidMicCallback(AAudioStream *,
-                                                                       void *userData,
-                                                                       void *audioData,
-                                                                       int32_t numFrames)
-{
-    auto *self = static_cast<CameraTalkbackClient *>(userData);
-    if (self && self->m_active && audioData && numFrames > 0) {
-        self->enqueuePcm16(static_cast<const int16_t *>(audioData), numFrames, self->m_androidMicRate, 1);
-    }
-    return AAUDIO_CALLBACK_RESULT_CONTINUE;
-}
-#endif
 
 void CameraTalkbackClient::enqueuePcm16(const int16_t *samples, int frameCount, int srcRate, int srcChannels)
 {
@@ -1441,27 +1622,61 @@ void CameraTalkbackClient::enqueuePcm16(const int16_t *samples, int frameCount, 
         }
     }
 
-    // 平滑连续 AGC + 软限幅：避免每帧独立计算增益导致声音忽大忽小、听感卡顿
+    // 直流阻断高通滤波 + 噪声门 + 平滑连续 AGC + 软限幅 + 说话检测（联动下行音频闪避）
     const int totalSamples = converted.size() / static_cast<int>(sizeof(int16_t));
     if (totalSamples > 0) {
         auto *pcm = reinterpret_cast<int16_t *>(converted.data());
+        const double hpCoeff = std::exp(-2.0 * kPi * 90.0 / static_cast<double>(qMax(8000, dstRate)));
         int peak = 0;
+        double sumSq = 0.0;
         for (int i = 0; i < totalSamples; ++i) {
-            const int absVal = std::abs(static_cast<int>(pcm[i]));
+            const int cIdx = (dstCh > 1) ? qMin(i % dstCh, 1) : 0;
+            const double x = static_cast<double>(pcm[i]);
+            const double y = x - m_hpPrevX[cIdx] + hpCoeff * m_hpPrevY[cIdx];
+            m_hpPrevX[cIdx] = x;
+            m_hpPrevY[cIdx] = y;
+            const long filtered = std::clamp(std::lrint(y), -32768L, 32767L);
+            pcm[i] = static_cast<int16_t>(filtered);
+            const int absVal = static_cast<int>(std::abs(filtered));
             if (absVal > peak) {
                 peak = absVal;
             }
+            sumSq += static_cast<double>(filtered) * static_cast<double>(filtered);
         }
-        double targetGain = m_agcGain;
-        if (peak > 150) {
+        const double rms = std::sqrt(sumSq / static_cast<double>(totalSamples));
+        const int chunkMs = qMax(5, (totalSamples * 1000) / qMax(1, dstRate * dstCh));
+        const bool speechBurst = (rms >= 240.0) || (peak >= 850);
+        if (speechBurst) {
+            m_speakingHangoverMs = 380;
+        } else {
+            m_speakingHangoverMs = qMax(0, m_speakingHangoverMs - chunkMs);
+        }
+        const bool speakingNow = (m_speakingHangoverMs > 0);
+        if (m_localSpeaking.exchange(speakingNow, std::memory_order_acq_rel) != speakingNow) {
+            QMetaObject::invokeMethod(this, [this, speakingNow]() {
+                if (m_active) {
+                    emit localSpeakingChanged(speakingNow);
+                }
+            }, Qt::QueuedConnection);
+        }
+
+        const double gateTarget = (speakingNow || peak >= 180) ? 1.0 : 0.40;
+        const double gateAlpha = (gateTarget > m_gateEnv) ? 0.50 : 0.12;
+        m_gateEnv = m_gateEnv + gateAlpha * (gateTarget - m_gateEnv);
+
+        double targetGain = 1.8;
+        if ((speakingNow || peak >= 180) && peak > 140) {
             targetGain = qBound(1.0, 21000.0 / static_cast<double>(peak), 3.5);
+        } else if (m_agcGain < 1.8) {
+            targetGain = m_agcGain;
         }
         // 遇到突发大声快速衰减（attack 0.4），音量回落时缓慢恢复（release 0.08）
         const double alpha = (targetGain < m_agcGain) ? 0.40 : 0.08;
         m_agcGain = m_agcGain + alpha * (targetGain - m_agcGain);
 
+        const double totalGain = m_agcGain * m_gateEnv;
         for (int i = 0; i < totalSamples; ++i) {
-            double v = static_cast<double>(pcm[i]) * m_agcGain;
+            double v = static_cast<double>(pcm[i]) * totalGain;
             if (v > 28000.0) {
                 v = 28000.0 + (v - 28000.0) / (1.0 + (v - 28000.0) / 4767.0);
             } else if (v < -28000.0) {

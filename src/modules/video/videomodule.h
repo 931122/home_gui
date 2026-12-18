@@ -3,6 +3,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QStringList>
 #include <QThread>
 #include <QUrl>
@@ -23,9 +24,11 @@ public:
 public slots:
     void probeActive(const QUrl &authRtspUrl, quint64 generation);
     void prewarmUrls(const QStringList &urls, quint64 generation);
+    void probeUrl(const QUrl &authRtspUrl);
 
 signals:
-    void talkbackCapabilityChanged(const TalkbackCapability &capability);
+    void talkbackCapabilityChanged(const QString &urlKey, const TalkbackCapability &capability);
+    void cameraTalkbackCapabilityResolved(const QString &urlKey, const TalkbackCapability &capability);
 
 private:
     struct CachedTalkbackEntry
@@ -125,17 +128,25 @@ public:
     // 这两个接口由 AppController 调用，再转发给工作线程。
     void movePtz(const QString &direction);
     void toggleTalkback();
+    void toggleTalkbackForUrl(const QUrl &authRtspUrl);
     void startTalkback();
     void stopTalkback();
+    void stopTalkbackForKey(const QString &urlKey);
 
 private:
+    void startTalkbackForKey(const QString &urlKey, const TalkbackCapability &cap);
+    void syncTalkbackGlobalState();
+
     VideoConfig m_config;
     QList<VideoConfig> m_cameras;
     QThread m_workerThread;
     VideoWorker *m_worker;
     QThread m_talkbackProbeThread;
     TalkbackProbeWorker *m_talkbackProbeWorker = nullptr;
-    CameraTalkbackClient *m_talkbackClient = nullptr;
+    QHash<QString, CameraTalkbackClient *> m_talkbackClients;
+    QHash<QString, TalkbackCapability> m_probedTalkbackCaps;
+    QSet<QString> m_pendingTalkbackStartKeys;
+    QString m_activeStreamKey;
     TalkbackCapability m_activeTalkbackCap;
 };
 

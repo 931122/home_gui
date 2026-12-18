@@ -19,6 +19,12 @@ QHash<QString, QImage> &sharedFrames()
     return frames;
 }
 
+QHash<QString, bool> &sharedAudioFlags()
+{
+    static QHash<QString, bool> audioFlags;
+    return audioFlags;
+}
+
 QMutex &sharedFramesMutex()
 {
     static QMutex mutex;
@@ -35,29 +41,66 @@ void removeSharedFrame(const QString &key)
     sharedFrames().remove(key);
 }
 
+QList<VideoItem *> &sharedFrameListeners()
+{
+    static QList<VideoItem *> listeners;
+    return listeners;
+}
+
+void notifySharedFrameListeners(const QString &key)
+{
+    if (key.isEmpty()) {
+        return;
+    }
+    const auto listeners = sharedFrameListeners();
+    for (VideoItem *item : listeners) {
+        if (item && item->useSharedFrame() && item->sharedFrameKey() == key) {
+            QMetaObject::invokeMethod(item, &VideoItem::refreshSharedFrame, Qt::QueuedConnection);
+        }
+    }
+}
+
+void notifySharedAudioListeners(const QString &key)
+{
+    if (key.isEmpty()) {
+        return;
+    }
+    const auto listeners = sharedFrameListeners();
+    for (VideoItem *item : listeners) {
+        if (item && item->sharedFrameKey() == key) {
+            emit item->sharedHasAudioChanged();
+        }
+    }
+}
+
 }
 
 VideoItem::VideoItem(QQuickItem *parent)
     : QQuickItem(parent)
     , m_player(new VideoPlayer(this))
 {
+    sharedFrameListeners().append(this);
     qInfo() << "[VideoItem::VideoItem] Instance created!";
     setFlag(ItemHasContents, true);
     // 挂入可见窗口前先不启动解码，避免窗口隐藏或 DPR 未就绪时白拉流
     m_player->setAutoPlay(false);
     m_resizeRestartTimer.setSingleShot(true);
     m_resizeRestartTimer.setInterval(250);
-    m_sharedFrameTimer.setInterval(100);
+    m_sharedFrameTimer.setInterval(250);
     connect(m_player, &VideoPlayer::frameReady,
             this, &VideoItem::handleFrameReady);
     connect(m_player, &VideoPlayer::standbyFrameReady,
             this, &VideoItem::handleStandbyFrameReady);
+    connect(m_player, &VideoPlayer::standbyHasAudioChanged,
+            this, &VideoItem::handleStandbyHasAudioChanged);
     connect(m_player, &VideoPlayer::framePresentedChanged,
             this, &VideoItem::framePresentedChanged);
     connect(m_player, &VideoPlayer::activeDecoderChanged,
             this, &VideoItem::activeDecoderChanged);
     connect(m_player, &VideoPlayer::hasAudioChanged,
             this, &VideoItem::hasAudioChanged);
+    connect(m_player, &VideoPlayer::hasAudioChanged,
+            this, &VideoItem::sharedHasAudioChanged);
     connect(&m_resizeRestartTimer, &QTimer::timeout, this, [this]() {
         if (m_desiredAutoPlay && isPlaybackAllowedByWindow() && !m_player->source().isEmpty()) {
             play();
@@ -75,6 +118,7 @@ VideoItem::VideoItem(QQuickItem *parent)
 
 VideoItem::~VideoItem()
 {
+    sharedFrameListeners().removeAll(this);
     stop();
 }
 
@@ -92,13 +136,25 @@ void VideoItem::setSource(const QUrl &source)
     }
 
     m_player->setTargetSize(targetFrameSize());
-    m_player->setSource(source);
     if (!m_useSharedFrame) {
-        // 切流时先丢掉本地缓存帧，避免快速连切时短暂显示错路画面。
+        // 切流时先丢掉本地旧帧并尝试预填目标路已缓存的待机帧，避免短暂串画面或黑闪。
+        const bool hadImage = !m_image.isNull();
+        m_lastSharedInsertMs = 0;
         m_image = QImage();
+        if (!m_sharedFrameKey.isEmpty() && m_sharedFrameKey == source.toString()) {
+            QMutexLocker locker(&sharedFramesMutex());
+            const QImage cached = sharedFrames().value(m_sharedFrameKey);
+            if (!cached.isNull()) {
+                m_image = cached;
+            }
+        }
         m_imageDirty = true;
         update();
+        if (hadImage != !m_image.isNull()) {
+            emit framePresentedChanged();
+        }
     }
+    m_player->setSource(source);
     emit sourceChanged();
 }
 
@@ -178,15 +234,35 @@ void VideoItem::setSharedFrameKey(const QString &sharedFrameKey)
         return;
     }
 
-    if (m_publishFrames && !m_sharedFrameKey.isEmpty()) {
+    // 切到另一路摄像头时不删除旧路共享帧，多画面退回待机槽位时可无缝保持最后一帧显示；仅清空置空时移除。
+    if (m_publishFrames && nextKey.isEmpty() && !m_sharedFrameKey.isEmpty()) {
         removeSharedFrame(m_sharedFrameKey);
     }
     m_sharedFrameKey = nextKey;
+    m_lastSharedInsertMs = 0;
     emit sharedFrameKeyChanged();
     emit hasSharedFrameChanged();
+    emit sharedHasAudioChanged();
     if (m_useSharedFrame) {
+        const bool hadImage = !m_image.isNull();
         m_image = QImage();
         refreshSharedFrame();
+        if (hadImage && m_image.isNull()) {
+            m_imageDirty = true;
+            update();
+            emit framePresentedChanged();
+        }
+    } else if (m_publishFrames && m_image.isNull()
+               && !m_sharedFrameKey.isEmpty()
+               && m_player->source().toString() == m_sharedFrameKey) {
+        QMutexLocker locker(&sharedFramesMutex());
+        const QImage cached = sharedFrames().value(m_sharedFrameKey);
+        if (!cached.isNull()) {
+            m_image = cached;
+            m_imageDirty = true;
+            update();
+            emit framePresentedChanged();
+        }
     }
 }
 
@@ -217,9 +293,27 @@ void VideoItem::setUseSharedFrame(bool useSharedFrame)
     m_useSharedFrame = useSharedFrame;
     if (m_useSharedFrame) {
         m_player->setStandbySources({});
+        m_player->setUnmutedSources({});
     }
     syncPlaybackState();
     emit useSharedFrameChanged();
+}
+
+QStringList VideoItem::unmutedSources() const
+{
+    return m_unmutedSources;
+}
+
+void VideoItem::setUnmutedSources(const QStringList &sources)
+{
+    if (m_unmutedSources == sources) {
+        return;
+    }
+    m_unmutedSources = sources;
+    if (!m_useSharedFrame) {
+        m_player->setUnmutedSources(m_unmutedSources);
+    }
+    emit unmutedSourcesChanged();
 }
 
 QStringList VideoItem::standbySources() const
@@ -252,6 +346,20 @@ bool VideoItem::framePresented() const
     return m_useSharedFrame ? !m_image.isNull() : m_player->framePresented();
 }
 
+bool VideoItem::multiView() const
+{
+    return m_player->multiView();
+}
+
+void VideoItem::setMultiView(bool active)
+{
+    if (m_player->multiView() == active) {
+        return;
+    }
+    m_player->setMultiView(m_useSharedFrame ? false : active);
+    emit multiViewChanged();
+}
+
 bool VideoItem::audioMuted() const
 {
     return m_player->audioMuted();
@@ -266,9 +374,35 @@ void VideoItem::setAudioMuted(bool muted)
     emit audioMutedChanged();
 }
 
+bool VideoItem::audioDucking() const
+{
+    return m_player->audioDucking();
+}
+
+void VideoItem::setAudioDucking(bool ducking)
+{
+    if (m_player->audioDucking() == ducking) {
+        return;
+    }
+    m_player->setAudioDucking(ducking);
+    emit audioDuckingChanged();
+}
+
 bool VideoItem::hasAudio() const
 {
     return m_player->hasAudio();
+}
+
+bool VideoItem::sharedHasAudio() const
+{
+    if (!m_useSharedFrame && m_player->hasAudio()) {
+        return true;
+    }
+    if (m_sharedFrameKey.isEmpty()) {
+        return false;
+    }
+    QMutexLocker locker(&sharedFramesMutex());
+    return sharedAudioFlags().value(m_sharedFrameKey, false);
 }
 
 QSGNode *VideoItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
@@ -374,9 +508,13 @@ void VideoItem::stop()
 
 void VideoItem::handleFrameReady(const QImage &image)
 {
+    if (m_useSharedFrame) {
+        return;
+    }
     m_image = image;
     m_imageDirty = true;
-    if (m_publishFrames && !m_sharedFrameKey.isEmpty()) {
+    const QString activeSourceKey = m_player ? m_player->source().toString() : QString();
+    if (m_publishFrames && !m_sharedFrameKey.isEmpty() && activeSourceKey == m_sharedFrameKey) {
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         if (nowMs - m_lastSharedInsertMs >= 500) { // 缩略图共享帧降频至 2fps，彻底消除每帧高频全局锁竞争
             m_lastSharedInsertMs = nowMs;
@@ -389,6 +527,7 @@ void VideoItem::handleFrameReady(const QImage &image)
             if (becameAvailable) {
                 emit hasSharedFrameChanged();
             }
+            notifySharedFrameListeners(m_sharedFrameKey);
         }
     }
     update();
@@ -404,6 +543,26 @@ void VideoItem::handleStandbyFrameReady(const QString &sourceKey, const QImage &
         sharedFrames().insert(sourceKey, image);
     }
     emit hasSharedFrameChanged();
+    notifySharedFrameListeners(sourceKey);
+}
+
+void VideoItem::handleStandbyHasAudioChanged(const QString &sourceKey, bool hasAudio)
+{
+    if (sourceKey.isEmpty()) {
+        return;
+    }
+    bool changed = false;
+    {
+        QMutexLocker locker(&sharedFramesMutex());
+        auto &flags = sharedAudioFlags();
+        if (!flags.contains(sourceKey) || flags.value(sourceKey) != hasAudio) {
+            flags.insert(sourceKey, hasAudio);
+            changed = true;
+        }
+    }
+    if (changed) {
+        notifySharedAudioListeners(sourceKey);
+    }
 }
 
 bool VideoItem::hasSharedFrame() const

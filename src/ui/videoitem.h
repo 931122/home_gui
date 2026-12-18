@@ -23,8 +23,12 @@ class VideoItem : public QQuickItem
     Q_PROPERTY(bool publishFrames READ publishFrames WRITE setPublishFrames NOTIFY publishFramesChanged)
     Q_PROPERTY(bool useSharedFrame READ useSharedFrame WRITE setUseSharedFrame NOTIFY useSharedFrameChanged)
     Q_PROPERTY(QStringList standbySources READ standbySources WRITE setStandbySources NOTIFY standbySourcesChanged)
+    Q_PROPERTY(QStringList unmutedSources READ unmutedSources WRITE setUnmutedSources NOTIFY unmutedSourcesChanged)
+    Q_PROPERTY(bool multiView READ multiView WRITE setMultiView NOTIFY multiViewChanged)
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
+    Q_PROPERTY(bool audioDucking READ audioDucking WRITE setAudioDucking NOTIFY audioDuckingChanged)
     Q_PROPERTY(bool hasAudio READ hasAudio NOTIFY hasAudioChanged)
+    Q_PROPERTY(bool sharedHasAudio READ sharedHasAudio NOTIFY sharedHasAudioChanged)
     Q_PROPERTY(bool hasSharedFrame READ hasSharedFrame NOTIFY hasSharedFrameChanged)
     Q_PROPERTY(bool framePresented READ framePresented NOTIFY framePresentedChanged)
     Q_PROPERTY(QString activeDecoder READ activeDecoder NOTIFY activeDecoderChanged)
@@ -60,9 +64,18 @@ public:
     QStringList standbySources() const;
     void setStandbySources(const QStringList &sources);
 
+    QStringList unmutedSources() const;
+    void setUnmutedSources(const QStringList &sources);
+
+    bool multiView() const;
+    void setMultiView(bool active);
+
     bool audioMuted() const;
     void setAudioMuted(bool muted);
+    bool audioDucking() const;
+    void setAudioDucking(bool ducking);
     bool hasAudio() const;
+    bool sharedHasAudio() const;
 
     bool framePresented() const;
     bool hasSharedFrame() const;
@@ -79,14 +92,19 @@ signals:
     void publishFramesChanged();
     void useSharedFrameChanged();
     void standbySourcesChanged();
+    void unmutedSourcesChanged();
+    void multiViewChanged();
     void audioMutedChanged();
+    void audioDuckingChanged();
     void hasAudioChanged();
+    void sharedHasAudioChanged();
     void hasSharedFrameChanged();
     void framePresentedChanged();
 
 public slots:
     void play();
     void stop();
+    void refreshSharedFrame();
 
 protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
@@ -96,7 +114,7 @@ protected:
 private slots:
     void handleFrameReady(const QImage &image);
     void handleStandbyFrameReady(const QString &sourceKey, const QImage &image);
-    void refreshSharedFrame();
+    void handleStandbyHasAudioChanged(const QString &sourceKey, bool hasAudio);
 
 private:
     QSize targetFrameSize() const;
@@ -113,6 +131,7 @@ private:
     QSize m_lastTargetFrameSize;
     QString m_sharedFrameKey;
     QStringList m_standbySources;
+    QStringList m_unmutedSources;
     qint64 m_lastSharedInsertMs = 0;
     bool m_desiredAutoPlay = true;
     bool m_publishFrames = false;

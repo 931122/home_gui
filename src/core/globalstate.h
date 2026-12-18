@@ -34,7 +34,9 @@ class GlobalState : public QObject
     Q_PROPERTY(bool ptzZoomAvailable READ ptzZoomAvailable NOTIFY ptzZoomAvailableChanged)
     Q_PROPERTY(bool talkbackAvailable READ talkbackAvailable NOTIFY talkbackStateChanged)
     Q_PROPERTY(bool talkbackActive READ talkbackActive NOTIFY talkbackStateChanged)
+    Q_PROPERTY(bool talkbackSpeaking READ talkbackSpeaking NOTIFY talkbackStateChanged)
     Q_PROPERTY(QString talkbackStatus READ talkbackStatus NOTIFY talkbackStateChanged)
+    Q_PROPERTY(QStringList activeTalkbackUrls READ activeTalkbackUrls NOTIFY talkbackStateChanged)
     Q_PROPERTY(bool reducedEffects READ reducedEffects NOTIFY reducedEffectsChanged)
     Q_PROPERTY(QString activeVideoDecoder READ activeVideoDecoder WRITE setActiveVideoDecoder NOTIFY activeVideoDecoderChanged)
     Q_PROPERTY(bool intercomAvailable READ intercomAvailable NOTIFY intercomStateChanged)
@@ -64,6 +66,7 @@ public:
     QStringList standbyVideoStreamUrls() const;
     QString resolvedCameraStreamUrl(const QString &cameraUrl) const;
     QString resolvedCameraPreviewUrl(const QString &cameraUrl) const;
+    bool resolvedCameraTalkback(const QString &streamUrl) const;
     bool onvifAvailable() const;
     bool onvifProfileSwitchSupported() const;
     QString onvifCurrentProfile() const;
@@ -84,7 +87,9 @@ public:
     bool ptzZoomAvailable() const;
     bool talkbackAvailable() const;
     bool talkbackActive() const;
+    bool talkbackSpeaking() const;
     QString talkbackStatus() const;
+    QStringList activeTalkbackUrls() const;
     bool reducedEffects() const;
     QString activeVideoDecoder() const;
     bool intercomAvailable() const;
@@ -126,6 +131,7 @@ public slots:
     void setStandbyVideoStreamUrls(const QStringList &urls);
     void setResolvedCameraStreamUrl(const QString &cameraUrl, const QString &streamUrl);
     void setResolvedCameraPreviewUrl(const QString &cameraUrl, const QString &previewUrl);
+    void setResolvedCameraTalkback(const QString &streamUrl, bool supported);
     void setOnvifAvailable(bool onvifAvailable);
     void setOnvifProfileSwitchSupported(bool supported);
     void setOnvifCurrentProfile(const QString &profile);
@@ -146,7 +152,9 @@ public slots:
     void setPtzZoomAvailable(bool ptzZoomAvailable);
     void setTalkbackAvailable(bool available);
     void setTalkbackActive(bool active);
+    void setTalkbackSpeaking(bool speaking);
     void setTalkbackStatus(const QString &status);
+    void setActiveTalkbackUrls(const QStringList &urls);
     void setReducedEffects(bool reducedEffects);
     void setActiveVideoDecoder(const QString &decoder);
     void setIntercomAvailable(bool available);
@@ -227,6 +235,7 @@ private:
     QStringList m_standbyVideoStreamUrls;
     QHash<QString, QString> m_resolvedCameraStreams;
     QHash<QString, QString> m_resolvedCameraPreviews;
+    QHash<QString, bool> m_resolvedCameraTalkback;
     bool m_onvifAvailable = false;
     bool m_onvifProfileSwitchSupported = false;
     QString m_onvifCurrentProfile;
@@ -247,7 +256,9 @@ private:
     bool m_ptzZoomAvailable = false;
     bool m_talkbackAvailable = false;
     bool m_talkbackActive = false;
+    bool m_talkbackSpeaking = false;
     QString m_talkbackStatus;
+    QStringList m_activeTalkbackUrls;
     bool m_reducedEffects = false;
     QString m_activeVideoDecoder;
     bool m_intercomAvailable = false;

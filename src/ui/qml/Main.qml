@@ -8,8 +8,10 @@ ApplicationWindow {
     id: root
     width: 800
     height: 480
+    minimumWidth: (typeof appController !== "undefined" && appController && appController.isDesktop) ? dp(800) : 0
+    minimumHeight: (typeof appController !== "undefined" && appController && appController.isDesktop) ? dp(480) : 0
     visible: true
-    title: qsTr("Embedded Qt Control System")
+    title: qsTr("智能中控")
     color: "#0e1724"
 
     // 自适应响应式基准系统：
@@ -46,6 +48,10 @@ ApplicationWindow {
         var minW = Math.round(availTotalW * 0.50)
         return Math.min(maxW, Math.max(minW, idealW))
     }
+    readonly property bool desktopMultiViewRecommended: (typeof appController !== "undefined" && appController && appController.isDesktop)
+                                                        && !videoFullscreen && !isPortrait
+                                                        && width >= dp(1040) && height >= dp(560)
+                                                        && appController.cameraPreviewModels.length > 1
 
     FontLoader {
         id: emojiLoader
@@ -419,7 +425,7 @@ ApplicationWindow {
                 onCalendarClicked: root.openCalendarPopup()
             }
 
-            // 视频监控核心卡片（严格 16:9 黄金比例，无畸变黑边）
+            // 视频监控核心卡片（单画面严格 16:9，桌面放大拖宽时平滑展开多路并发监控宫格）
             VideoPanel {
                 id: mainVideoCard
                 anchors.top: root.videoFullscreen ? parent.top : topBar.bottom
@@ -429,6 +435,7 @@ ApplicationWindow {
                 height: {
                     if (root.videoFullscreen) return parent.height
                     if (root.isPortrait) return Math.round(parent.width * 9 / 16)
+                    if (multiViewActive) return root.landscapeVideoCardHeight
                     return Math.round(root.landscapeVisionWidth * 9 / 16)
                 }
                 radius: root.videoFullscreen ? 0 : root.cardRadius
@@ -438,6 +445,7 @@ ApplicationWindow {
                 cardRadius: root.cardRadius
                 fullscreen: root.videoFullscreen
                 isPortrait: root.isPortrait
+                autoMultiView: root.desktopMultiViewRecommended
                 z: root.videoFullscreen ? 1000 : 0
                 onFullscreenToggleRequested: {
                     if (cameraLoader.status === Loader.Ready && cameraLoader.item.opened) {

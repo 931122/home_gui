@@ -75,6 +75,7 @@ class AppController : public QObject
     Q_PROPERTY(bool isAndroid READ isAndroid CONSTANT)
     Q_PROPERTY(bool isIos READ isIos CONSTANT)
     Q_PROPERTY(bool isMobile READ isMobile CONSTANT)
+    Q_PROPERTY(bool isDesktop READ isDesktop CONSTANT)
     Q_PROPERTY(qreal safeAreaTop READ safeAreaTop NOTIFY safeAreaChanged)
     Q_PROPERTY(qreal safeAreaBottom READ safeAreaBottom NOTIFY safeAreaChanged)
     Q_PROPERTY(qreal safeAreaLeft READ safeAreaLeft NOTIFY safeAreaChanged)
@@ -189,6 +190,7 @@ public:
         return false;
 #endif
     }
+    bool isDesktop() const;
     ScreenPowerManager *screenPower() const;
 
     bool intercomAvailable() const;
@@ -252,6 +254,7 @@ public slots:
     void onConfigReloaded(const AppConfig &config);
     void movePtz(const QString &direction);
     void toggleCameraTalkback();
+    void toggleCameraTalkbackForCamera(int index);
     void stopCameraTalkback();
     void selectCamera(int index);
     void selectRelativeCamera(int offset);

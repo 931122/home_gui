@@ -68,6 +68,28 @@ static QUrl buildVideoSourceUrl(const VideoConfig &config)
     return QUrl();
 }
 
+static QUrl resolveCameraStreamSource(const VideoConfig &camera,
+                                      const GlobalState *globalState,
+                                      const QUrl &fallbackActiveSource)
+{
+    QUrl mainSource = buildVideoSourceUrl(camera);
+    if (mainSource.isEmpty() && globalState) {
+        const QString resolvedMain = globalState->resolvedCameraStreamUrl(camera.url);
+        if (!resolvedMain.isEmpty()) {
+            mainSource = QUrl::fromUserInput(resolvedMain);
+        }
+    }
+    if (mainSource.isEmpty() && fallbackActiveSource.isValid()) {
+        mainSource = fallbackActiveSource;
+    }
+    return mainSource;
+}
+
+bool AppController::isDesktop() const
+{
+    return PlatformHelper::isDesktopEnvironment();
+}
+
 ScreenPowerManager *AppController::screenPower() const
 {
     return m_screenPowerManager.get();
@@ -275,7 +297,7 @@ AppController::AppController(ConfigManager *configManager,
             });
     connect(m_globalState, &GlobalState::resolvedCameraStreamsChanged,
             this, [this]() {
-                resolveCameraPreviews(m_configManager->config());
+                refreshVideoUi(m_configManager->config());
             });
     connect(m_globalState, &GlobalState::onvifProfileSwitchSupportedChanged,
             this, &AppController::videoSourceChanged);
@@ -643,6 +665,30 @@ void AppController::toggleCameraTalkback()
     m_moduleManager->toggleVideoTalkback();
 }
 
+void AppController::toggleCameraTalkbackForCamera(int index)
+{
+    const AppConfig &config = m_configManager->config();
+    const QList<VideoConfig> cameras = config.cameras.isEmpty()
+            ? QList<VideoConfig>{config.video}
+            : config.cameras;
+    if (index < 0 || index >= cameras.size()) {
+        toggleCameraTalkback();
+        return;
+    }
+    const int currentIndex = currentCameraIndex();
+    const QUrl mainSource = resolveCameraStreamSource(
+            cameras.at(index),
+            m_globalState,
+            (index == currentIndex) ? m_videoSource : QUrl());
+    if (!mainSource.isEmpty()) {
+        m_moduleManager->toggleVideoTalkbackForUrl(mainSource);
+        return;
+    }
+    if (index == currentIndex) {
+        toggleCameraTalkback();
+    }
+}
+
 void AppController::stopCameraTalkback()
 {
     m_moduleManager->stopVideoTalkback();
@@ -1005,11 +1051,20 @@ void AppController::updateVideoConfig(const AppConfig &config)
     // AppController 只做“前端展示态拼装”，不参与 ONVIF/Wi-Fi/HA 的具体协议处理。
     const VideoConfig activeVideoConfig = selectedVideoConfig(config);
 
-    QUrl nextSource = buildVideoSourceUrl(activeVideoConfig);
-    if (nextSource.isEmpty()) {
+    QUrl nextSource = resolveCameraStreamSource(activeVideoConfig, m_globalState, QUrl());
+    if (nextSource.isEmpty() && config.cameras.size() <= 1) {
         nextSource = applyCredentialsToStreamUrl(m_globalState->videoStreamUrl(),
                                                  activeVideoConfig.username,
                                                  activeVideoConfig.password);
+    }
+    if (nextSource.isEmpty() && config.cameras.size() > 1
+            && activeVideoConfig.enabled
+            && m_videoEnabled
+            && m_videoSource.isValid()
+            && !m_videoSource.isEmpty()) {
+        // Keep the player active while an uncached multi-view tile resolves its stream
+        // so standby decode threads stay alive; VideoPanel hides videoLoader until keys match.
+        nextSource = m_videoSource;
     }
     const bool nextEnabled = activeVideoConfig.enabled && nextSource.isValid() && !nextSource.isEmpty();
     const QString nextBackend = activeVideoConfig.backend.trimmed().isEmpty()
@@ -1086,16 +1141,13 @@ void AppController::resolveCameraPreviews(const AppConfig &config)
         const VideoConfig &camera = cameras.at(index);
         QVariantMap model;
         model.insert(QStringLiteral("name"), camera.cameraName);
-        QUrl mainSource = buildVideoSourceUrl(camera);
-        if (mainSource.isEmpty()) {
-            const QString resolvedMain = m_globalState->resolvedCameraStreamUrl(camera.url);
-            if (!resolvedMain.isEmpty()) {
-                mainSource = QUrl::fromUserInput(resolvedMain);
-            }
-        }
-        if (mainSource.isEmpty() && index == activeIndex) {
-            mainSource = m_videoSource;
-        }
+        model.insert(QStringLiteral("cameraName"), camera.cameraName);
+        model.insert(QStringLiteral("index"), index);
+        model.insert(QStringLiteral("active"), index == activeIndex);
+        const QUrl mainSource = resolveCameraStreamSource(
+                camera,
+                m_globalState,
+                (index == activeIndex && cameras.size() <= 1) ? m_videoSource : QUrl());
 
         QUrl previewSource = buildVideoSourceUrl(camera);
         if (previewSource.isEmpty()) {
@@ -1114,10 +1166,13 @@ void AppController::resolveCameraPreviews(const AppConfig &config)
         }
 
         const bool useSharedFrame = !mainSource.isEmpty() && (index == activeIndex || desktopStandbyEnabled);
+        model.insert(QStringLiteral("mainSource"), mainSource);
         model.insert(QStringLiteral("source"), previewSource);
         model.insert(QStringLiteral("hasUrl"), !camera.url.trimmed().isEmpty());
         model.insert(QStringLiteral("shared"), useSharedFrame);
         model.insert(QStringLiteral("sharedKey"), !mainSource.isEmpty() ? mainSource.toString() : QString());
+        model.insert(QStringLiteral("hasTalkback"),
+                     !mainSource.isEmpty() && m_globalState->resolvedCameraTalkback(mainSource.toString()));
         model.insert(QStringLiteral("backend"),
                      camera.backend.trimmed().isEmpty()
                      ? QStringLiteral("auto")
